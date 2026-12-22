@@ -249,6 +249,17 @@ class EnvironmentVariables {
   STREAM_PUBLIC_BASE_URL_IS_PUBLIC?: string;
 
   /**
+   * "true" once every installed app can play locked playback links: the API
+   * then stops handing out plain movie links for watching, and older app
+   * builds can no longer play. Unset or "false" until then.
+   */
+  @IsOptional()
+  @IsIn(['true', 'false', ''], {
+    message: 'PLAYBACK_LOCK_REQUIRED must be "true" or "false"',
+  })
+  PLAYBACK_LOCK_REQUIRED?: string;
+
+  /**
    * The address THIS PROCESS uses to reach the cache server for server-side
    * checks only (VideoDiagnosisService's `cacheserver_master` probe). Never
    * used to build a URL handed to a client — those keep deriving their host

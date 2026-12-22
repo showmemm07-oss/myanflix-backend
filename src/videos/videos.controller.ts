@@ -96,8 +96,15 @@ export class VideosController {
   async getStream(
     @Param('movieId', ParseUUIDPipe) movieId: string,
     @CurrentUser() user: AuthenticatedUser,
+    /** "1" from a player that can unlock locked pieces. */
+    @Query('lock') lock?: string,
   ) {
-    return this.videosService.getStreamInfo(movieId, user.id, user.role);
+    return this.videosService.getStreamInfo(
+      movieId,
+      user.id,
+      user.role,
+      lock === '1',
+    );
   }
 
   /**

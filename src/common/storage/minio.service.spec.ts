@@ -879,6 +879,28 @@ describe('MinioService object helpers', () => {
       });
     });
 
+    // A locked link must not be editable into a plain one, so its signature
+    // differs and not only its first path segment.
+    it('signs a locked movie link differently from the plain one', () => {
+      const plain = service.signedPlaybackPath(masterKey).split('/');
+      const locked = service
+        .signedPlaybackPath(masterKey, { locked: true })
+        .split('/');
+
+      expect(plain[1]).toBe('s');
+      expect(locked[1]).toBe('k');
+      expect(locked[3]).not.toBe(plain[3]);
+      expect(locked.slice(4)).toEqual(plain.slice(4));
+    });
+
+    it('never locks anything but movie video', () => {
+      expect(
+        service.signedPlaybackPath(`subtitles/${MOVIE_ID}/en.vtt`, {
+          locked: true,
+        }),
+      ).toMatch(/^\/s\//);
+    });
+
     it('refuses an unsignable key exactly like the full URL does', () => {
       expect(() =>
         service.signedPlaybackPath(`temp/video-replace/${MOVIE_ID}/x.ts`),

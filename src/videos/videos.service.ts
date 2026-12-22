@@ -159,12 +159,15 @@ export class VideosService {
     movieId: string,
     userId: string,
     role: Role,
+    lock = false,
   ): Promise<{
     playlistUrl: string;
     qualities: StreamQualityInfo[];
     maxVideoHeight: 480 | 1080;
     upgradeQuality: string | null;
     subtitles: SubtitleInfo[];
+    /** Only with locked links: what the player unlocks the pieces with. */
+    key?: string;
   }> {
     // Standalone movies are free. Episodes use the access rule of their series.
     const movie = await this.prisma.movie.findUnique({
@@ -217,9 +220,13 @@ export class VideosService {
         'This title has no playback renditions for the Free plan',
       );
     }
-    const grant = isFree
-      ? { tier: '480p' as const }
-      : { tier: '1080p' as const, expiresAt: premiumExpiry };
+    const locked = lock || this.minioService.playbackLockRequired;
+    const grant = {
+      ...(isFree
+        ? { tier: '480p' as const }
+        : { tier: '1080p' as const, expiresAt: premiumExpiry }),
+      ...(locked && { locked }),
+    };
     const renditions = this.getPlayableRenditions(
       video.renditions,
       video.hlsMasterPath,
@@ -247,6 +254,7 @@ export class VideosService {
         isDefault: s.isDefault,
         url: this.minioService.signedPlaybackUrl(s.objectKey),
       })),
+      ...(locked && { key: this.minioService.watchKeyFor(movieId) }),
     };
   }
 

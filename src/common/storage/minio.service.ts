@@ -13,6 +13,7 @@ import {
   signScope,
   type MoviePlaybackTier,
 } from './stream-signature';
+import { watchKey } from './watch-lock';
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
@@ -273,9 +274,26 @@ export class MinioService {
     return `${this.playbackBase()}/offline/${expires}/${signScope(key, expires, this.streamSigningSecret)}/${key}`;
   }
 
+  /** The key a `/k/` link's pieces are locked with (see watch-lock.ts). */
+  watchKeyFor(movieId: string): string {
+    return watchKey(this.streamSigningSecret, movieId);
+  }
+
+  /**
+   * True once every player understands locked links: no plain movie link is
+   * handed out for watching any more, whatever the client asks for.
+   */
+  get playbackLockRequired(): boolean {
+    return this.configService.get('PLAYBACK_LOCK_REQUIRED') === 'true';
+  }
+
   signedPlaybackUrl(
     objectKey: string,
-    movie?: { tier?: MoviePlaybackTier; expiresAt?: Date },
+    movie?: {
+      tier?: MoviePlaybackTier;
+      expiresAt?: Date;
+      locked?: boolean;
+    },
   ): string {
     return `${this.playbackBase()}${this.signedPlaybackPath(objectKey, movie)}`;
   }
@@ -283,7 +301,11 @@ export class MinioService {
   /** Same client token without the origin, for server-side playback diagnosis. */
   signedPlaybackPath(
     objectKey: string,
-    movie?: { tier?: MoviePlaybackTier; expiresAt?: Date },
+    movie?: {
+      tier?: MoviePlaybackTier;
+      expiresAt?: Date;
+      locked?: boolean;
+    },
   ): string {
     const scope = scopeForKey(objectKey);
     const movieTier = isMovieHlsScope(scope) ? (movie?.tier ?? '1080p') : null;
@@ -294,13 +316,16 @@ export class MinioService {
     const expires = movie?.expiresAt
       ? Math.min(linkExpiry, Math.floor(movie.expiresAt.getTime() / 1000))
       : linkExpiry;
+    // A locked link is signed differently, so it cannot be turned back into a
+    // plain one by editing the address.
+    const locked = !!movie?.locked && !!movieTier;
     const signature = signScope(
-      movieTier ? `${scope}:${movieTier}` : scope,
+      movieTier ? `${scope}:${movieTier}${locked ? ':locked' : ''}` : scope,
       expires,
       this.streamSigningSecret,
     );
     const accessPath = movieTier ? `${movieTier}/` : '';
-    return `/s/${expires}/${signature}/${accessPath}${this.bucket}/${objectKey}`;
+    return `/${locked ? 'k' : 's'}/${expires}/${signature}/${accessPath}${this.bucket}/${objectKey}`;
   }
 
   /**

@@ -101,6 +101,8 @@ services:
       # Lifetime of a signed playback link in seconds (default 4 h — a link is
       # a bearer URL anyone holding it can play, so keep it short; M-21).
       STREAM_URL_TTL_SECONDS: ${STREAM_URL_TTL_SECONDS:-14400}
+      # "true" once every installed app can play locked links (see .env.example).
+      PLAYBACK_LOCK_REQUIRED: ${PLAYBACK_LOCK_REQUIRED:-}
       # "Continue with Google" on the website: the OAuth Web client ID the
       # backend verifies every Google ID token's audience against. Must equal
       # the website's NEXT_PUBLIC_GOOGLE_CLIENT_ID. Empty = feature disabled

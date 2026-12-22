@@ -259,7 +259,13 @@ describe('VideosService — getStreamInfo', () => {
     subtitle: { findMany: jest.Mock };
     userSubscription: { findFirst: jest.Mock };
   };
-  let minioService: { signedPlaybackUrl: jest.Mock; playbackUrl: jest.Mock; objectExists: jest.Mock };
+  let minioService: {
+    signedPlaybackUrl: jest.Mock;
+    playbackUrl: jest.Mock;
+    objectExists: jest.Mock;
+    watchKeyFor: jest.Mock;
+    playbackLockRequired: boolean;
+  };
 
   const readyVideo = {
     id: 'video-1',
@@ -290,6 +296,8 @@ describe('VideosService — getStreamInfo', () => {
       objectExists: jest.fn().mockResolvedValue(true),
       signedPlaybackUrl: jest.fn((key: string) => `signed:${key}`),
       playbackUrl: jest.fn((key: string) => `plain:${key}`),
+      watchKeyFor: jest.fn((movieId: string) => `key:${movieId}`),
+      playbackLockRequired: false,
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -324,6 +332,34 @@ describe('VideosService — getStreamInfo', () => {
     const result = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
 
     expect(result.playlistUrl).toBe(`signed:${MASTER_KEY}`);
+  });
+
+  it('gives locked links and their key only to a player that asks', async () => {
+    prisma.userSubscription.findFirst.mockResolvedValue({ expiresAt: PREMIUM_EXPIRY });
+
+    const plain = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
+    expect(plain).not.toHaveProperty('key');
+    expect(minioService.signedPlaybackUrl).not.toHaveBeenCalledWith(
+      MASTER_KEY,
+      expect.objectContaining({ locked: true }),
+    );
+
+    const locked = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER, true);
+    expect(locked.key).toBe(`key:${MOVIE_ID}`);
+    expect(minioService.signedPlaybackUrl).toHaveBeenCalledWith(MASTER_KEY, {
+      tier: '1080p',
+      expiresAt: PREMIUM_EXPIRY,
+      locked: true,
+    });
+  });
+
+  it('locks for every player once the server requires it', async () => {
+    prisma.userSubscription.findFirst.mockResolvedValue({ expiresAt: PREMIUM_EXPIRY });
+    minioService.playbackLockRequired = true;
+
+    const result = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
+
+    expect(result.key).toBe(`key:${MOVIE_ID}`);
   });
 
   it('returns capped playback for a standalone movie even with a legacy Premium flag', async () => {

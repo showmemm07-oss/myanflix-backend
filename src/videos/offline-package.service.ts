@@ -5,7 +5,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { execFile } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,6 +17,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import { randomUUID, createHash } from 'node:crypto';
 import { MinioService } from '../common/storage/minio.service';
+import { offlineCipher, offlineKey } from './offline-lock';
 
 const exec = promisify(execFile);
 const SEGMENT_BATCH = 6;
@@ -48,6 +49,7 @@ export class OfflinePackageService {
   private readonly logger = new Logger(OfflinePackageService.name);
   private polling = false;
   private readonly concurrency: number;
+  private readonly secret: string;
   constructor(
     private readonly storage: MinioService,
     private readonly db: PrismaService,
@@ -56,11 +58,13 @@ export class OfflinePackageService {
     const limit = Number(config.get('OFFLINE_PACKAGE_CONCURRENCY') ?? 1);
     this.concurrency =
       Number.isInteger(limit) && limit >= 1 && limit <= 4 ? limit : 1;
+    this.secret = config.get<string>('STREAM_SIGNING_SECRET') ?? '';
   }
 
   async prepare(input: PackageInput) {
+    // 'locked' keeps a plain MP4 packaged by an older build from being reused.
     const version = createHash('sha256')
-      .update(JSON.stringify(input))
+      .update(JSON.stringify(['locked', input]))
       .digest('hex');
     const key = `videos/${input.movieId}/hls/offline/${version}.mp4`;
     const row = await this.db.offlinePackageJob.findUnique({ where: { key } });
@@ -107,7 +111,10 @@ export class OfflinePackageService {
           preparation: { phase: 'waiting' },
         };
     }
-    if (bytes) return { state: 'ready' as const, key, bytes, version };
+    if (bytes) {
+      const lockKey = offlineKey(this.secret, key).toString('base64');
+      return { state: 'ready' as const, key, bytes, version, lockKey };
+    }
     void this.poll();
     return { state: 'preparing' as const, preparation: { phase: 'waiting' } };
   }
@@ -384,9 +391,17 @@ export class OfflinePackageService {
         ],
         { cwd: dir, timeout: 15 * 60_000 },
       );
+      // Only the scrambled copy is stored. The segment file goes first, so
+      // the disk never has to hold three copies of the movie.
+      await rm(join(dir, 'input.ts'));
+      await pipeline(
+        createReadStream(join(dir, 'movie.mp4')),
+        offlineCipher(offlineKey(this.secret, job.key)),
+        createWriteStream(join(dir, 'movie.locked')),
+      );
       job.progress = { phase: 'uploading' };
       if (!(await renew())) throw new Error('Lease lost');
-      await this.storage.uploadFile(job.key, join(dir, 'movie.mp4'));
+      await this.storage.uploadFile(job.key, join(dir, 'movie.locked'));
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
