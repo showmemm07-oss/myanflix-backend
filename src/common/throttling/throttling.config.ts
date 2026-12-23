@@ -37,6 +37,7 @@ import { normalizePhone } from '../utils/phone.util';
  */
 export const THROTTLER_DEFAULT = 'default';
 export const THROTTLER_IP = 'ip';
+export const THROTTLER_CALLER = 'caller';
 export const THROTTLER_TARGET = 'target';
 
 /** Metadata key listing which opt-in throttlers a route enabled. */
@@ -144,6 +145,30 @@ export const accountTracker: ThrottlerGetTrackerFunction = (req) => {
   return `ip:${clientIpOf(req)}`;
 };
 
+/**
+ * One client aiming at one credential (`phone:…|<ip>`). This is the tight
+ * bucket: it stops the client doing the guessing, without using up the
+ * allowance of the person the credential belongs to.
+ */
+export const callerTargetTracker: ThrottlerGetTrackerFunction = async (
+  req,
+  context,
+) => `${await credentialTargetTracker(req, context)}|${clientIpOf(req)}`;
+
+/**
+ * The limit on one credential across ALL clients. On a signed-out route it is
+ * the loose ceiling against guessing spread over many addresses — loose,
+ * because a tight one lets any stranger lock the owner out by sending wrong
+ * passwords. A signed-in route's key is the caller's own account, which a
+ * stranger cannot reach, so there it stays as tight as the per-client one.
+ */
+function perTarget(signedIn: number, signedOut: number) {
+  return (context: ExecutionContext): number =>
+    context.switchToHttp().getRequest<{ user?: unknown }>().user
+      ? signedIn
+      : signedOut;
+}
+
 /** True when the route did NOT opt into the named throttler. */
 function notOptedIn(name: string) {
   return (context: ExecutionContext): boolean => {
@@ -166,7 +191,7 @@ export function throttleErrorMessage(detail: ThrottlerLimitDetail): string {
  * Module options — shared by AppModule and the specs so tests exercise the
  * production keying/limits rather than a look-alike.
  *
- * The `ip`/`target` limit+ttl below are placeholders: they are only ever
+ * The `ip`/`caller`/`target` limit+ttl below are placeholders: they are only ever
  * reached through @ThrottleAuth(), which overrides both per route.
  */
 export function buildThrottlerOptions(): ThrottlerModuleOptions {
@@ -181,6 +206,16 @@ export function buildThrottlerOptions(): ThrottlerModuleOptions {
         limit: 60,
         skipIf: notOptedIn(THROTTLER_IP),
       },
+      // Before `target`: a request refused here never reaches that bucket
+      // (the guard stops at the first refusal), so one blocked client cannot
+      // fill the shared one.
+      {
+        name: THROTTLER_CALLER,
+        ttl: minutes(1),
+        limit: 10,
+        getTracker: callerTargetTracker,
+        skipIf: notOptedIn(THROTTLER_CALLER),
+      },
       {
         name: THROTTLER_TARGET,
         ttl: minutes(1),
@@ -194,19 +229,21 @@ export function buildThrottlerOptions(): ThrottlerModuleOptions {
 
 interface Bucket {
   ttl: number;
-  limit: number;
+  limit: number | ((context: ExecutionContext) => number);
 }
 
 /**
  * The per-route auth limits, by intent:
- *  - otpRequest: each SMS costs money — 4 code requests per phone per 2 min
+ *  - otpRequest: each SMS costs money — 4 code requests per phone per client
+ *    per 2 min, 20 per phone from all clients together
  *    (window cut from 10 min on 2026-10-01: a user who hit it waited 600 s;
  *    the 60 s cooldown and the 8/hour + 10/day caps per number still apply), and
  *    50 per IP per hour so one address cannot burn codes across many phones
  *    (raised from 3 and 20 on 2026-09-29: many users share one address on
  *    Wi-Fi and mobile-carrier NAT).
  *  - credential: anything that answers "is this password/code right?" —
- *    10 tries per phone/username (signed-in routes: per account) per minute,
+ *    10 tries per phone/username per client per minute, 50 per phone/username
+ *    from all clients together (signed-in routes: 10 per account),
  *    120 per IP per minute (raised from 60 on 2026-09-29 for the same
  *    shared-address reason). Also on POST /withdrawals and the
  *    withdrawal-code routes, which check the withdrawal code.
@@ -215,11 +252,13 @@ interface Bucket {
  */
 export const AUTH_THROTTLE_LIMITS = {
   otpRequest: {
-    [THROTTLER_TARGET]: { ttl: minutes(2), limit: 4 },
+    [THROTTLER_CALLER]: { ttl: minutes(2), limit: 4 },
+    [THROTTLER_TARGET]: { ttl: minutes(2), limit: 20 },
     [THROTTLER_IP]: { ttl: hours(1), limit: 50 },
   },
   credential: {
-    [THROTTLER_TARGET]: { ttl: minutes(1), limit: 10 },
+    [THROTTLER_CALLER]: { ttl: minutes(1), limit: 10 },
+    [THROTTLER_TARGET]: { ttl: minutes(1), limit: perTarget(10, 50) },
     [THROTTLER_IP]: { ttl: minutes(1), limit: 120 },
   },
   session: {

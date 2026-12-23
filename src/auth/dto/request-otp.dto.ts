@@ -1,10 +1,15 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, Matches } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 import { normalizePhone } from '../../common/utils/phone.util';
 
 /**
- * What the code is for (B1). `login` (the default, so a client that sends
- * only `{ phone }` keeps working) opens POST /auth/otp/verify;
+ * What the code is for (B1). `login` (the default) opens POST /auth/otp/verify;
  * `password_reset` opens POST /auth/password/reset. A code only ever works
  * for the purpose it was requested for.
  */
@@ -24,4 +29,10 @@ export class RequestOtpDto {
     message: `purpose must be one of: ${OTP_REQUEST_PURPOSES.join(', ')}`,
   })
   purpose?: OtpRequestPurpose;
+
+  /** From POST /auth/phone/verify-password; required to get a sign-in code for a number that has an account. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  stepToken?: string;
 }

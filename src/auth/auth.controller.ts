@@ -60,7 +60,11 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Post('otp/request')
   async requestOtp(@Body() dto: RequestOtpDto) {
-    await this.authService.requestPhoneOtp(dto.phone, dto.purpose);
+    await this.authService.requestPhoneOtp(
+      dto.phone,
+      dto.purpose,
+      dto.stepToken,
+    );
     return { sent: true };
   }
 

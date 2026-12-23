@@ -8,7 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'node:crypto';
-import { AuthService } from './auth.service';
+import { AuthService, REFRESH_REUSE_GRACE_MS } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
 import { OtpService } from '../otp/otp.service';
@@ -154,16 +154,38 @@ describe('AuthService — phone OTP', () => {
   }
 
   describe('requestPhoneOtp', () => {
-    it('a sign-in code by default: delegates straight to OtpService, no account lookup', async () => {
+    it('a sign-in code by default, for a number with no account yet (sign-up)', async () => {
+      usersService.findByPhone.mockResolvedValue(null);
       await service.requestPhoneOtp('+959123456789');
       expect(otpService.requestOtp).toHaveBeenCalledWith(
         '+959123456789',
         OtpPurpose.LOGIN,
       );
-      expect(usersService.findByPhone).not.toHaveBeenCalled();
+    });
+
+    it('refuses a sign-in code for an existing account without the password step, and sends nothing', async () => {
+      usersService.findByPhone.mockResolvedValue(account);
+      await expect(service.requestPhoneOtp('+959123456789')).rejects.toThrow(
+        'Please enter your password again.',
+      );
+      await expect(
+        service.requestPhoneOtp('+959123456789', 'login', 'not-a-token'),
+      ).rejects.toThrow('Please enter your password again.');
+      expect(otpService.requestOtp).not.toHaveBeenCalled();
+    });
+
+    it('sends the sign-in code to an existing account once the password step passed', async () => {
+      const stepToken = await passwordStep();
+      usersService.findByPhone.mockResolvedValue(account);
+      await service.requestPhoneOtp('+959123456789', 'login', stepToken);
+      expect(otpService.requestOtp).toHaveBeenCalledWith(
+        '+959123456789',
+        OtpPurpose.LOGIN,
+      );
     });
 
     it("purpose 'login' is the same sign-in code", async () => {
+      usersService.findByPhone.mockResolvedValue(null);
       await service.requestPhoneOtp('+959123456789', 'login');
       expect(otpService.requestOtp).toHaveBeenCalledWith(
         '+959123456789',
@@ -857,12 +879,20 @@ describe('AuthService — refresh rotation', () => {
     $queryRaw: jest.Mock;
     refreshToken: { updateMany: jest.Mock; create: jest.Mock };
   };
-  /** The root client: its model delegates must never be used by refresh(). */
+  /**
+   * The root client: a rotation never writes through it. A refused token is
+   * looked up through it, to tell a stolen copy from anything else.
+   */
   let prisma: {
     $queryRaw: jest.Mock;
-    refreshToken: { updateMany: jest.Mock; create: jest.Mock };
+    refreshToken: {
+      updateMany: jest.Mock;
+      create: jest.Mock;
+      findFirst: jest.Mock;
+    };
     $transaction: jest.Mock;
   };
+  let sessions: { disconnectFamily: jest.Mock };
   /** How each mocked transaction ended, in call order. */
   let outcomes: ('committed' | 'rolled back')[];
 
@@ -884,7 +914,11 @@ describe('AuthService — refresh rotation', () => {
     outcomes = [];
     prisma = {
       $queryRaw: jest.fn(),
-      refreshToken: { updateMany: jest.fn(), create: jest.fn() },
+      refreshToken: {
+        updateMany: jest.fn(),
+        create: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       $transaction: jest.fn(
         async (run: (client: typeof tx) => Promise<unknown>) => {
           try {
@@ -921,12 +955,57 @@ describe('AuthService — refresh rotation', () => {
         { provide: AuditService, useValue: { record: jest.fn() } },
         {
           provide: SessionRevocationService,
-          useValue: { revokeAll: jest.fn(), disconnectUser: jest.fn() },
+          useValue: {
+            revokeAll: jest.fn(),
+            disconnectUser: jest.fn(),
+            disconnectFamily: (sessions = { disconnectFamily: jest.fn() })
+              .disconnectFamily,
+          },
         },
       ],
     }).compile();
 
     service = module.get(AuthService);
+  });
+
+  describe('a used refresh token coming back', () => {
+    const ago = (ms: number) => ({ createdAt: new Date(Date.now() - ms) });
+    /** The presented token is used up; `replacedAgo` is its successor's age. */
+    function usedToken(replacedAgo: number | null) {
+      tx.refreshToken.updateMany.mockResolvedValueOnce({ count: 0 });
+      prisma.refreshToken.findFirst
+        .mockResolvedValueOnce(ago(3_600_000))
+        .mockResolvedValueOnce(replacedAgo === null ? null : ago(replacedAgo));
+    }
+    const refused = () =>
+      expect(service.refresh(REFRESH_TOKEN)).rejects.toThrow(
+        'Invalid or expired refresh token',
+      );
+
+    it('ends that whole sign-in, not only the old token', async () => {
+      usedToken(REFRESH_REUSE_GRACE_MS + 1_000);
+      await refused();
+
+      expect(tx.refreshToken.updateMany).toHaveBeenLastCalledWith({
+        where: {
+          userId: 'user-1',
+          OR: [{ familyId: 'jti-1' }, { id: 'jti-1' }],
+        },
+        data: { revoked: true },
+      });
+      expect(sessions.disconnectFamily).toHaveBeenCalledWith('jti-1');
+    });
+
+    it.each([
+      ['exchanged a moment ago (two tabs, a retry)', 1_000],
+      ['ended by a sign-out, never exchanged', null],
+    ])('leaves the sign-in alone when the token was %s', async (_, age) => {
+      usedToken(age);
+      await refused();
+
+      expect(tx.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+      expect(sessions.disconnectFamily).not.toHaveBeenCalled();
+    });
   });
 
   it('H-21: refuses to mint a new pair for an account that is no longer active — and the token stays used up', async () => {

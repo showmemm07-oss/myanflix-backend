@@ -419,6 +419,40 @@ describe('Account security (e2e: H-6, H-8, H-16, H-21)', () => {
       .expect(400);
   });
 
+  it('/auth/otp/request sends a sign-in code to an existing account only after the password step', async () => {
+    const owner = `+959${randomInt(10_000_000, 99_999_999)}`;
+    const password = 'owner-password-1';
+    const account = await prisma.user.create({
+      data: {
+        username: `sec_owner_${suffix}`,
+        password: await bcrypt.hash(password, 4),
+        phone: owner,
+      },
+    });
+    otherUserIds.push(account.id);
+    const request = () => api().post('/api/auth/otp/request');
+
+    const refused = await request().send({ phone: owner }).expect(401);
+    expect(refused.body.message).toBe('Please enter your password again.');
+    await request()
+      .send({ phone: owner, stepToken: 'not-a-token' })
+      .expect(401);
+    await expect(
+      prisma.otpCode.count({ where: { phone: owner } }),
+    ).resolves.toBe(0);
+
+    const step = await api()
+      .post('/api/auth/phone/verify-password')
+      .send({ phone: owner, password })
+      .expect(200);
+    await request()
+      .send({ phone: owner, stepToken: step.body.data.stepToken })
+      .expect(200);
+    await expect(
+      prisma.otpCode.count({ where: { phone: owner } }),
+    ).resolves.toBe(1);
+  });
+
   it('H-8: forgot password — phone, code, new password — revokes every session and opens none', async () => {
     await giveCode('222222', OtpPurpose.PASSWORD_RESET);
     const res = await api()

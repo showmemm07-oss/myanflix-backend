@@ -489,6 +489,36 @@ describe('OtpService', () => {
       });
     });
 
+    describe('reset codes have their own daily cap', () => {
+      const resetsToday = (n: number) =>
+        prisma.otpCode.count.mockImplementation(
+          (args: { where: { purpose?: OtpPurpose } }) =>
+            Promise.resolve(args.where.purpose ? n : 0),
+        );
+
+      beforeEach(() => prisma.otpCode.findFirst.mockResolvedValue(null));
+
+      it('refuses the 4th reset code of the day', async () => {
+        resetsToday(3);
+        await expect(
+          service.requestOtp(PHONE, OtpPurpose.PASSWORD_RESET),
+        ).rejects.toThrow(TOO_MANY_CODE_REQUESTS_MESSAGE);
+        expect(prisma.otpCode.create).not.toHaveBeenCalled();
+      });
+
+      it('allows the 3rd', async () => {
+        resetsToday(2);
+        await service.requestOtp(PHONE, OtpPurpose.PASSWORD_RESET);
+        expect(prisma.otpCode.create).toHaveBeenCalled();
+      });
+
+      it('never holds up a sign-in code', async () => {
+        resetsToday(3);
+        await service.requestOtp(PHONE, OtpPurpose.LOGIN);
+        expect(prisma.otpCode.create).toHaveBeenCalled();
+      });
+    });
+
     describe('cooldown per purpose, hourly cap per phone (review minor 20)', () => {
       type Row = ReturnType<typeof makeOtp>;
       type Where = {

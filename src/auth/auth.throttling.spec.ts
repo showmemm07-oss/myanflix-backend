@@ -230,9 +230,8 @@ describe('Auth rate limiting', () => {
       for (let i = 0; i < 10; i += 1) {
         await verify('09777000777').expect(200);
       }
-      // From a different address, so the 429 can only come from the
-      // per-phone bucket, never the per-IP one.
-      const blocked = await verify(9777000777, '203.0.113.9').expect(429);
+      // The number spelling of the same phone is the same bucket.
+      const blocked = await verify(9777000777).expect(429);
       expect(blocked.body.success).toBe(false);
       expect(blocked.body.message).toMatch(TOO_MANY);
       expect(blocked.headers['retry-after']).toBeDefined();
@@ -259,13 +258,25 @@ describe('Auth rate limiting', () => {
       );
     });
 
-    it('blocks the 11th guess at one phone, even from another address', async () => {
+    it('blocks the 11th guess from one address, not the owner at another', async () => {
       for (let i = 0; i < 10; i += 1) {
         await reset('09777000777').expect(200);
       }
-      const blocked = await reset('09777000777', '203.0.113.9').expect(429);
+      const blocked = await reset('09777000777').expect(429);
       expect(blocked.body.message).toMatch(TOO_MANY);
-      expect(service.resetPasswordWithOtp).toHaveBeenCalledTimes(10);
+      // A stranger who keeps hammering does not use up the owner's allowance.
+      for (let i = 0; i < 60; i += 1) await reset('09777000777').expect(429);
+      await reset('09777000777', '203.0.113.9').expect(200);
+      expect(service.resetPasswordWithOtp).toHaveBeenCalledTimes(11);
+    });
+
+    it('caps guesses at one phone spread over many addresses at 50', async () => {
+      for (let i = 0; i < 50; i += 1) {
+        await reset('09777000777', `203.0.113.${1 + (i % 6)}`).expect(200);
+      }
+      const blocked = await reset('09777000777', '203.0.113.99').expect(429);
+      expect(blocked.body.message).toMatch(TOO_MANY);
+      expect(service.resetPasswordWithOtp).toHaveBeenCalledTimes(50);
     });
 
     it('rejects a new password shorter than 8 characters', async () => {
@@ -358,11 +369,8 @@ describe('Auth rate limiting', () => {
           .send({ username: '12345', password: 'x' })
           .expect(200);
       }
-      // From a different address, so the 429 can only come from the
-      // per-username bucket, never the per-IP one.
       await request(app.getHttpServer())
         .post('/auth/login')
-        .set('x-forwarded-for', '203.0.113.9')
         .send({ username: 12345, password: 'x' })
         .expect(429);
       expect(service.login).toHaveBeenCalledTimes(10);

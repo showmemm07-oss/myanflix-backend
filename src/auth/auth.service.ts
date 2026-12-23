@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   UnauthorizedException,
+  Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -48,6 +49,11 @@ function hashToken(token: string): string {
  * opens one. Lives long enough to cover the 5-minute code plus a resend.
  */
 const PHONE_LOGIN_STEP_TTL = '10m';
+/**
+ * A used-up refresh token seen again this soon is one client asking twice (two
+ * tabs, a retry), not a copy in someone else's hands.
+ */
+export const REFRESH_REUSE_GRACE_MS = 30_000;
 
 /**
  * M-20: how many usernames a phone sign-up tries before giving up —
@@ -103,6 +109,8 @@ function toAuthenticatedUser(
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly usersService: UsersService,
     private readonly prisma: PrismaService,
@@ -209,7 +217,17 @@ export class AuthService {
   async requestPhoneOtp(
     phone: string,
     purpose: OtpRequestPurpose = 'login',
+    stepToken?: string,
   ): Promise<void> {
+    // Codes are capped per number per hour and day, so asking for one spends
+    // the owner's allowance. A sign-in code for an existing account therefore
+    // needs the password step first; without it anyone who knows the number
+    // could use the allowance up and keep the owner out. A new number has no
+    // password yet and is how an account gets created.
+    if (purpose === 'login') {
+      const owner = await this.usersService.findByPhone(phone);
+      if (owner) await this.assertPhoneLoginStep(owner, stepToken);
+    }
     if (purpose === 'password_reset') {
       const user = await this.usersService.findByPhone(phone);
       if (!user || user.role !== Role.USER) {
@@ -463,9 +481,7 @@ export class AuthService {
         },
         data: { revoked: true },
       });
-      if (consumed.count !== 1) {
-        throw new UnauthorizedException('Invalid or expired refresh token');
-      }
+      if (consumed.count !== 1) return 'refused' as const;
 
       // H-21: a suspended, banned or closed account mints nothing — its
       // refresh tokens were revoked when it left ACTIVE, and one that slipped
@@ -480,10 +496,76 @@ export class AuthService {
         payload.fid ?? payload.jti,
       );
     });
+    if (tokens === 'refused') {
+      await this.endSessionIfReused(payload, refreshToken);
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
     if (!tokens) {
       throw new UnauthorizedException('This account is no longer active');
     }
     return tokens;
+  }
+
+  /**
+   * A refresh token that was already exchanged coming back later means two
+   * holders: the owner and a copy. Which one is asking cannot be told, so that
+   * sign-in ends for both and the owner signs in again. Refusing only the old
+   * token would leave a thief who refreshed first signed in.
+   */
+  private async endSessionIfReused(
+    payload: RefreshPayload,
+    refreshToken: string,
+  ): Promise<void> {
+    const familyId = payload.fid ?? payload.jti;
+    const used = await this.prisma.refreshToken.findFirst({
+      where: {
+        id: payload.jti,
+        userId: payload.sub,
+        tokenHash: hashToken(refreshToken),
+        revoked: true,
+      },
+      select: { createdAt: true },
+    });
+    if (!used) return;
+    // Its replacement was made the moment it was exchanged. None means a
+    // sign-out or a new sign-in ended it, and there is nothing left to end.
+    const successor = await this.prisma.refreshToken.findFirst({
+      where: {
+        userId: payload.sub,
+        familyId,
+        createdAt: { gt: used.createdAt },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { createdAt: true },
+    });
+    if (
+      !successor ||
+      Date.now() - successor.createdAt.getTime() < REFRESH_REUSE_GRACE_MS
+    ) {
+      return;
+    }
+    await this.revokeFamily(payload.sub, familyId, payload.jti);
+    this.logger.warn(
+      `A used refresh token came back: that sign-in of user ${payload.sub} is ended`,
+    );
+  }
+
+  /** Ends one sign-in (every token descended from it) and its live sockets. */
+  private async revokeFamily(
+    userId: string,
+    familyId: string,
+    tokenId: string,
+  ): Promise<void> {
+    // The lock makes a refresh already running finish first, so its new token
+    // is revoked with the rest.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+      await tx.refreshToken.updateMany({
+        where: { userId, OR: [{ familyId }, { id: tokenId }] },
+        data: { revoked: true },
+      });
+    });
+    this.sessions.disconnectFamily(familyId);
   }
 
   async logout(refreshToken: string): Promise<void> {
@@ -502,15 +584,11 @@ export class AuthService {
 
     // A refresh racing sign-out must either lose or have its successor
     // revoked too. Keep other staff devices and newer logins independent.
-    const familyId = payload.fid ?? payload.jti;
-    await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM users WHERE id = ${payload.sub} FOR UPDATE`;
-      await tx.refreshToken.updateMany({
-        where: { userId: payload.sub, OR: [{ familyId }, { id: payload.jti }] },
-        data: { revoked: true },
-      });
-    });
-    this.sessions.disconnectFamily(familyId);
+    await this.revokeFamily(
+      payload.sub,
+      payload.fid ?? payload.jti,
+      payload.jti,
+    );
   }
 
   /**

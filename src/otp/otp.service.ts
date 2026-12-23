@@ -27,6 +27,12 @@ export const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const CODE_TTL_MS = OTP_CODE_TTL_MS;
 const RESEND_COOLDOWN_MS = OTP_RESEND_COOLDOWN_MS;
 const MAX_REQUESTS_PER_HOUR = 8;
+/**
+ * Password-reset codes need no password, so anyone who knows a number can ask
+ * for them. Capped on their own, below the gateway's per-number daily cap, so
+ * that cannot also use up the codes the owner needs to sign in.
+ */
+export const MAX_RESET_CODES_PER_DAY = 3;
 const MAX_VERIFY_ATTEMPTS = 5;
 /**
  * How long a row is kept before the nightly sweep deletes it. Far past the
@@ -139,6 +145,16 @@ export class OtpService {
       });
       if (requestsThisHour >= MAX_REQUESTS_PER_HOUR) {
         throw new ConflictException(TOO_MANY_CODE_REQUESTS_MESSAGE);
+      }
+
+      if (purpose === OtpPurpose.PASSWORD_RESET) {
+        const dayStart = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const resetsToday = await tx.otpCode.count({
+          where: { phone, purpose, createdAt: { gte: dayStart } },
+        });
+        if (resetsToday >= MAX_RESET_CODES_PER_DAY) {
+          throw new ConflictException(TOO_MANY_CODE_REQUESTS_MESSAGE);
+        }
       }
 
       // M-1: the row holds a keyed hash of the code, never the code. The

@@ -12,6 +12,7 @@ import { ConfigService } from '@nestjs/config';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { randomInt, randomUUID } from 'node:crypto';
+import * as bcrypt from 'bcrypt';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { OtpCodeHasher } from '../src/otp/otp-code.hasher';
@@ -127,12 +128,27 @@ describe('SMS gateway (e2e)', () => {
     throw new Error('queue never drained');
   }
   /** A customer with a phone number (and an empty wallet). */
+  const CUSTOMER_PASSWORD = 'sms-customer-password-1';
+
+  /** A sign-in code for an existing account needs the password step first. */
+  async function requestSignInCode(phone: string): Promise<void> {
+    const step = await api()
+      .post('/api/auth/phone/verify-password')
+      .send({ phone, password: CUSTOMER_PASSWORD })
+      .expect(200);
+    phones.push(phone);
+    await api()
+      .post('/api/auth/otp/request')
+      .send({ phone, stepToken: step.body.data.stepToken })
+      .expect(200);
+  }
+
   async function createCustomer(phone: string) {
     phones.push(phone);
     const user = await prisma.user.create({
       data: {
         username: `sms_cust_${randomUUID().slice(0, 8)}`,
-        password: 'unused-in-these-tests',
+        password: await bcrypt.hash(CUSTOMER_PASSWORD, 4),
         role: Role.USER,
         phone,
       },
@@ -751,7 +767,7 @@ describe('SMS gateway (e2e)', () => {
     it('a code for the other purpose does not cancel it', async () => {
       const phone = newPhone();
       await createCustomer(phone);
-      await requestCode(phone, 'login').expect(200);
+      await requestSignInCode(phone);
       const [signIn] = await messagesFor(phone);
 
       await requestCode(phone, 'password_reset').expect(200);
@@ -975,7 +991,7 @@ describe('SMS gateway (e2e)', () => {
           expiresIn: '15m',
         },
       );
-      await requestCode(phone).expect(200);
+      await requestSignInCode(phone);
       const [queued] = await messagesFor(phone);
       const sent = await prisma.smsMessage.create({
         data: {
