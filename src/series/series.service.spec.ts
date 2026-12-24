@@ -642,12 +642,29 @@ describe('SeriesService', () => {
     it('list rows load actors alongside the episode count', async () => {
       prisma.series.findMany.mockResolvedValue([]);
       prisma.series.count.mockResolvedValue(0);
-      await service.findAll({}, Role.USER);
+      await service.findAll({}, Role.ADMIN);
       expect(prisma.series.findMany.mock.calls[0][0].include).toEqual({
         categories: true,
         actors: true,
         _count: { select: { episodes: true } },
       });
+    });
+
+    it.each([
+      ['the default list', {}],
+      ['the relevance list', { search: 'show', sort: SeriesSort.RELEVANCE }],
+    ])('a viewer counts only published episodes in %s', async (_, query) => {
+      prisma.series.findMany.mockResolvedValue([]);
+      prisma.series.count.mockResolvedValue(1);
+
+      await service.findAll(query, Role.USER);
+
+      expect(prisma.series.findMany).toHaveBeenCalled();
+      for (const [args] of prisma.series.findMany.mock.calls) {
+        expect(args.include._count).toEqual({
+          select: { episodes: { where: { status: MovieStatus.PUBLISHED } } },
+        });
+      }
     });
 
     it("update's audit `before` loads the cast too, or a save would diff it as appearing from nothing", async () => {

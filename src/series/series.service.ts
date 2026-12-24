@@ -191,6 +191,14 @@ const SERIES_LIST_INCLUDE = {
   _count: { select: { episodes: true } },
 } satisfies Prisma.SeriesInclude;
 
+/** Viewers count only the episodes they can open; staff count them all. */
+const VIEWER_SERIES_LIST_INCLUDE = {
+  ...SERIES_INCLUDE,
+  _count: {
+    select: { episodes: { where: { status: MovieStatus.PUBLISHED } } },
+  },
+} satisfies Prisma.SeriesInclude;
+
 type SeriesListRow = Prisma.SeriesGetPayload<{
   include: typeof SERIES_LIST_INCLUDE;
 }>;
@@ -254,6 +262,10 @@ export class SeriesService {
     }
 
     const where = buildSeriesWhere(query, viewerRole);
+    const include =
+      viewerRole === Role.USER
+        ? VIEWER_SERIES_LIST_INCLUDE
+        : SERIES_LIST_INCLUDE;
 
     let items: SeriesListRow[];
     let total: number;
@@ -264,6 +276,7 @@ export class SeriesService {
         search!,
         page,
         limit,
+        include,
       ));
     } else {
       if (search) where.OR = seriesSearchOr(search);
@@ -273,7 +286,7 @@ export class SeriesService {
           orderBy: seriesOrderBy(sort),
           skip: (page - 1) * limit,
           take: limit,
-          include: SERIES_LIST_INCLUDE,
+          include,
         }),
         this.prisma.series.count({ where }),
       ]);
@@ -421,6 +434,7 @@ export class SeriesService {
     search: string,
     page: number,
     limit: number,
+    include: typeof SERIES_LIST_INCLUDE | typeof VIEWER_SERIES_LIST_INCLUDE,
   ): Promise<{ items: SeriesListRow[]; total: number }> {
     const titleMatch: Prisma.SeriesWhereInput = {
       title: { contains: search, mode: 'insensitive' },
@@ -457,7 +471,7 @@ export class SeriesService {
       take1 > 0
         ? this.prisma.series.findMany({
             where: tier1,
-            include: SERIES_LIST_INCLUDE,
+            include,
             orderBy,
             skip: skip1,
             take: take1,
@@ -466,7 +480,7 @@ export class SeriesService {
       take2 > 0
         ? this.prisma.series.findMany({
             where: tier2,
-            include: SERIES_LIST_INCLUDE,
+            include,
             orderBy,
             skip: skip2,
             take: take2,
