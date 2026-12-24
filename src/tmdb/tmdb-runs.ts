@@ -5,6 +5,7 @@ import { tmdbBusy } from './tmdb-errors';
 export const movieRunKey = (movieId: string) => `movie:${movieId}`;
 export const seriesRunKey = (seriesId: string) => `series:${seriesId}`;
 export const tvCreateRunKey = (tmdbId: number) => `tv:${tmdbId}`;
+export const episodesRunKey = (seriesId: string) => `episodes:${seriesId}`;
 
 /**
  * One TMDB run per title at a time. The automatic lookup, "Find details"

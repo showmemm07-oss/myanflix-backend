@@ -142,11 +142,12 @@ describe('the TMDB picture address', () => {
     }
   });
 
-  it('asks for a poster and a backdrop at original first, and a photo at h632 only', () => {
+  it('asks for a poster, a backdrop and an episode still at original first, and a photo at h632 only', () => {
     expect(TMDB_IMAGE_SIZES).toEqual({
       poster: ['original', 'w780'],
       backdrop: ['original', 'w1280'],
       profile: ['h632'],
+      still: ['original', 'w300'],
     });
   });
 });

@@ -17,7 +17,7 @@ export const TMDB_IMAGE_BASE = `https://${TMDB_IMAGE_HOST}/t/p`;
 export const TMDB_IMAGE_PATH_PATTERN =
   /^\/[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/;
 
-export type TmdbImageKind = 'poster' | 'backdrop' | 'profile';
+export type TmdbImageKind = 'poster' | 'backdrop' | 'profile' | 'still';
 
 /**
  * The sizes asked for, in order. A poster or backdrop is taken at
@@ -29,6 +29,8 @@ export const TMDB_IMAGE_SIZES: Record<TmdbImageKind, readonly string[]> = {
   poster: ['original', 'w780'],
   backdrop: ['original', 'w1280'],
   profile: ['h632'],
+  // An episode's scene picture; TMDB has no other sizes above w300.
+  still: ['original', 'w300'],
 };
 
 /** The sizes the admin's review shows a candidate at — loaded by the browser straight from TMDB, staff only. */

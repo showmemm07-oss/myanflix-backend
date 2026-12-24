@@ -17,6 +17,7 @@ import {
 } from '../generated/prisma/client';
 import { PERMISSIONS_KEY } from '../roles/decorators/permissions.decorator';
 import { PermissionsGuard } from '../roles/guards/permissions.guard';
+import { TmdbEpisodesService } from './tmdb-episodes.service';
 import { TmdbFillService } from './tmdb-fill.service';
 import { TmdbLookupService } from './tmdb-lookup.service';
 import { TmdbSearchService } from './tmdb-search.service';
@@ -171,6 +172,7 @@ describe('TmdbController', () => {
         { provide: TmdbStateService, useValue: state },
         { provide: TmdbLookupService, useValue: lookup },
         { provide: TmdbFillService, useValue: fill },
+        { provide: TmdbEpisodesService, useValue: {} },
         {
           provide: MinioService,
           useValue: {
@@ -187,7 +189,7 @@ describe('TmdbController', () => {
     controller = module.get(TmdbController);
   });
 
-  describe('the eleven routes and what each one requires (PLAN 5.3)', () => {
+  describe('the twelve routes and what each one requires (PLAN 5.3)', () => {
     const methodName = (method: RequestMethod) => RequestMethod[method];
 
     /** [handler, METHOD /tmdb/path, permissions — ALL required, HTTP code]. */
@@ -223,6 +225,12 @@ describe('TmdbController', () => {
         ['SERIES.EDIT', 'MEDIA.UPLOAD'],
         200,
       ],
+      [
+        'fillEpisodes',
+        'POST /tmdb/series/:id/episodes',
+        ['SERIES.EDIT', 'MOVIES.EDIT', 'MEDIA.UPLOAD'],
+        200,
+      ],
     ];
 
     it.each(ROUTES)(
@@ -252,7 +260,7 @@ describe('TmdbController', () => {
       },
     );
 
-    it('has exactly these eleven handlers, every one with a permission', () => {
+    it('has exactly these twelve handlers, every one with a permission', () => {
       const handlers = Object.getOwnPropertyNames(
         TmdbController.prototype,
       ).filter(
@@ -286,6 +294,7 @@ describe('TmdbController', () => {
         'applyMovie',
         'createSeries',
         'applySeries',
+        'fillEpisodes',
       ];
       for (const [name, , permissions] of ROUTES) {
         expect(permissions.includes('MEDIA.UPLOAD')).toBe(

@@ -13,10 +13,12 @@ import {
   readCredits,
   readMovieCore,
   readSearchRows,
+  readSeasonEpisodes,
   readTvCore,
   readUsCertifications,
   type TmdbMovieDetails,
   type TmdbSearchRow,
+  type TmdbSeasonEpisode,
   type TmdbTvDetails,
 } from './tmdb-payload';
 
@@ -242,6 +244,24 @@ export class TmdbClient {
         credits = readCredits(plain.data) ?? credits;
       }
       return { ok: true, data: { ...core, cast: credits?.cast ?? [] } };
+    });
+  }
+
+  /** One season of a show: each episode's number, English text and still picture. */
+  tvSeason(
+    tmdbId: number,
+    seasonNumber: number,
+  ): Promise<TmdbResult<TmdbSeasonEpisode[]>> {
+    const path = `/tv/${tmdbId}/season/${seasonNumber}`;
+    return this.safely(path, async () => {
+      const answer = await this.getJson(
+        path,
+        { language: TMDB_LANGUAGE },
+        { maxBytes: TMDB_DETAILS_BODY_MAX_BYTES },
+      );
+      if (!answer.ok) return answer;
+      const rows = readSeasonEpisodes(answer.data);
+      return rows ? { ok: true, data: rows } : this.unreadable(path);
     });
   }
 

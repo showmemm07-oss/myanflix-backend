@@ -11,6 +11,7 @@ import { TmdbSearchService } from './tmdb-search.service';
 import { TmdbStateService } from './tmdb-state.service';
 import { TmdbStatusService } from './tmdb-status.service';
 import { TmdbClient } from './tmdb.client';
+import { TmdbEpisodesService } from './tmdb-episodes.service';
 import { TmdbController } from './tmdb.controller';
 
 /**
@@ -39,6 +40,7 @@ import { TmdbController } from './tmdb.controller';
     TmdbImageFetcher,
     TmdbRunRegistry,
     TmdbCastService,
+    TmdbEpisodesService,
     TmdbFillService,
     TmdbLookupService,
     TmdbSearchService,

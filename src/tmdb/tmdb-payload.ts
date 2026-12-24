@@ -88,6 +88,13 @@ export interface TmdbTvDetails {
   cast: TmdbCastRow[];
 }
 
+/** One episode of a season answer — only what we keep of it. */
+export interface TmdbSeasonEpisode {
+  episodeNumber: number;
+  overview: string;
+  stillPath: string | null;
+}
+
 /** Only page 1 of a search is ever read (PLAN.md 2.4): at most this many rows. */
 export const TMDB_SEARCH_ROWS_MAX = 20;
 
@@ -275,6 +282,25 @@ export function readTvCore(raw: unknown): Omit<TmdbTvDetails, 'cast'> | null {
     posterPath: asTextOrNull(item.poster_path),
     backdropPath: asTextOrNull(item.backdrop_path),
   };
+}
+
+/** The episodes of one season, or null when the answer has no `episodes` list. */
+export function readSeasonEpisodes(raw: unknown): TmdbSeasonEpisode[] | null {
+  const episodes = asList(asObject(raw)?.episodes);
+  if (!episodes) return null;
+  return episodes.flatMap((entry) => {
+    const item = asObject(entry);
+    const episodeNumber = asId(item?.episode_number);
+    return item && episodeNumber !== null
+      ? [
+          {
+            episodeNumber,
+            overview: asText(item.overview),
+            stillPath: asTextOrNull(item.still_path),
+          },
+        ]
+      : [];
+  });
 }
 
 /** The named block of a details answer that was fetched with append_to_response. */

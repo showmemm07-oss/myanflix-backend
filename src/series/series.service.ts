@@ -669,6 +669,33 @@ export class SeriesService {
     return this.withImageUrls(created);
   }
 
+  /**
+   * A draft show born with only its folder's name, like a movie's upload
+   * placeholder: staff fill in the rest before publishing it.
+   */
+  async createUploadPlaceholder(title: string, actor: AuthenticatedUser) {
+    const created = await this.prisma.series.create({
+      data: {
+        title,
+        description: '',
+        genre: '',
+        language: '',
+        releaseYear: new Date().getFullYear(),
+      },
+      include: SERIES_INCLUDE,
+    });
+
+    await this.audit.record({
+      action: 'series.create',
+      actor,
+      target: { type: 'series', id: created.id, label: created.title },
+      after: seriesSnapshot(created),
+      metadata: { flow: 'folder' },
+    });
+
+    return this.withImageUrls(created);
+  }
+
   async update(id: string, dto: UpdateSeriesDto, actor: AuthenticatedUser) {
     // The stored row, not the re-hosted view: image URLs must diff as saved.
     const before = await this.findStoredOrThrow(id);

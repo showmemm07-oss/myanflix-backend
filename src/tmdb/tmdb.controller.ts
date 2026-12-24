@@ -28,6 +28,7 @@ import {
   TmdbSearchQueryDto,
   TmdbStatusQueryDto,
 } from './dto/tmdb.dto';
+import { TmdbEpisodesService } from './tmdb-episodes.service';
 import { TmdbFillService } from './tmdb-fill.service';
 import { TmdbLookupService } from './tmdb-lookup.service';
 import { TmdbSearchService } from './tmdb-search.service';
@@ -63,6 +64,7 @@ export class TmdbController {
     private readonly state: TmdbStateService,
     private readonly lookup: TmdbLookupService,
     private readonly fill: TmdbFillService,
+    private readonly episodes: TmdbEpisodesService,
     private readonly minioService: MinioService,
   ) {}
 
@@ -185,5 +187,16 @@ export class TmdbController {
       user,
     );
     return { series: toSeriesResponse(series, this.resolveImageUrl), report };
+  }
+
+  /** A still picture and the English text for every episode of a linked show that has none. */
+  @Post('series/:id/episodes')
+  @RequirePermissions('SERIES.EDIT', 'MOVIES.EDIT', 'MEDIA.UPLOAD')
+  @HttpCode(HttpStatus.OK)
+  fillEpisodes(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.episodes.fillEpisodes(id, user);
   }
 }

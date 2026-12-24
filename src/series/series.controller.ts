@@ -25,6 +25,7 @@ import { PermissionsGuard } from '../roles/guards/permissions.guard';
 import { MovieResponseDto } from '../movies/dto/movie-response.dto';
 import type { ImageUrlResolver } from '../movies/dto/movie-response.dto';
 import { CreateSeriesDto } from './dto/create-series.dto';
+import { CreateSeriesPlaceholderDto } from './dto/create-series-placeholder.dto';
 import { EpisodeQueryDto } from './dto/episode-query.dto';
 import { SeriesQueryDto } from './dto/series-query.dto';
 import { UpdateSeriesDto } from './dto/update-series.dto';
@@ -168,6 +169,17 @@ export class SeriesController {
   @RequirePermissions('SERIES.CREATE')
   create(@Body() dto: CreateSeriesDto, @CurrentUser() user: AuthenticatedUser) {
     return this.seriesService.create(dto, user);
+  }
+
+  /** A draft show with only a name — what a series folder upload makes when TMDB has no such show. */
+  @Post('upload-placeholder')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('SERIES.CREATE')
+  createUploadPlaceholder(
+    @Body() dto: CreateSeriesPlaceholderDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.seriesService.createUploadPlaceholder(dto.title, user);
   }
 
   @Put(':id')
