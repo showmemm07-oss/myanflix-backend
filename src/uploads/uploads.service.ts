@@ -784,11 +784,7 @@ export class UploadsService {
 
     const { originalPath, renditions, subtitlePaths, errors } =
       this.parseBundleStructure(dto.relativePaths);
-    if (
-      !movie.seriesId &&
-      renditions.length > 0 &&
-      !renditions.some(isFreeMovieRendition)
-    ) {
+    if (renditions.length > 0 && !renditions.some(isFreeMovieRendition)) {
       errors.push(MOVIE_FREE_RENDITION_REQUIRED);
     }
     if (errors.length > 0) {
@@ -840,7 +836,7 @@ export class UploadsService {
     // leaves Video.duration unknown exactly as this flow always did.
     const hasFreeMaster =
       await this.minioService.syncFreeMovieMaster(masterKey);
-    if (!movie.seriesId && !hasFreeMaster) {
+    if (!hasFreeMaster) {
       await this.markMovieFailed(movie, actor, [MOVIE_FREE_RENDITION_REQUIRED]);
       throw new BadRequestException(MOVIE_FREE_RENDITION_REQUIRED);
     }
@@ -1178,11 +1174,7 @@ export class UploadsService {
     // 1. Structure. A rejected bundle costs nothing but its staging.
     const { originalPath, renditions, subtitlePaths, errors } =
       this.parseBundleStructure(dto.relativePaths);
-    if (
-      !movie.seriesId &&
-      renditions.length > 0 &&
-      !renditions.some(isFreeMovieRendition)
-    ) {
+    if (renditions.length > 0 && !renditions.some(isFreeMovieRendition)) {
       errors.push(MOVIE_FREE_RENDITION_REQUIRED);
     }
     if (errors.length > 0) {
@@ -1311,7 +1303,7 @@ export class UploadsService {
       await copyOne(MASTER_RELATIVE_PATH);
       const hasFreeMaster =
         await this.minioService.syncFreeMovieMaster(masterKey);
-      if (!movie.seriesId && !hasFreeMaster) {
+      if (!hasFreeMaster) {
         throw new BadRequestException(MOVIE_FREE_RENDITION_REQUIRED);
       }
     } catch (error) {

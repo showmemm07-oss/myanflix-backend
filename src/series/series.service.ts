@@ -1,5 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
+  AccessType,
   MovieStatus,
   Prisma,
   Role,
@@ -212,9 +213,8 @@ export interface SeriesRemovalResult {
 /**
  * Show-level metadata CRUD plus series-level access. Seasons are
  * deliberately NOT rows anywhere — a "season" is just the distinct
- * seasonNumber values across a series' episodes. The whole show is one
- * product: its own accessType governs every season and episode (including
- * future ones), episodes are never gated individually.
+ * seasonNumber values across a series' episodes. Every show is free to
+ * watch, as every movie is, so accessType is always saved as FREE.
  */
 @Injectable()
 export class SeriesService {
@@ -649,6 +649,7 @@ export class SeriesService {
     const created = await this.prisma.series.create({
       data: {
         ...this.withNormalizedOptionalText(this.withCanonicalImageUrls(data)),
+        accessType: AccessType.FREE,
         categories: categoryIds
           ? { connect: categoryIds.map((id) => ({ id })) }
           : undefined,
@@ -681,6 +682,7 @@ export class SeriesService {
         genre: '',
         language: '',
         releaseYear: new Date().getFullYear(),
+        accessType: AccessType.FREE,
       },
       include: SERIES_INCLUDE,
     });
@@ -707,6 +709,7 @@ export class SeriesService {
       where: { id },
       data: {
         ...this.withNormalizedOptionalText(this.withCanonicalImageUrls(data)),
+        accessType: AccessType.FREE,
         categories: categoryIds
           ? { set: categoryIds.map((cid) => ({ id: cid })) }
           : undefined,

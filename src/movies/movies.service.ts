@@ -876,7 +876,7 @@ export class MoviesService {
         language: inherited?.language ?? '',
         releaseYear: bornYear,
         duration: options?.duration ?? 0,
-        accessType: series ? AccessType.SUBSCRIPTION : AccessType.FREE,
+        accessType: AccessType.FREE,
         status: MovieStatus.UPLOADING,
         seriesId: series?.seriesId,
         seasonNumber: series?.seasonNumber,
@@ -927,7 +927,7 @@ export class MoviesService {
         ...this.withNormalizedOptionalMetadata(
           this.withCanonicalImageUrls(data),
         ),
-        ...(!before.seriesId ? { accessType: AccessType.FREE } : {}),
+        accessType: AccessType.FREE,
         categories: categoryIds
           ? { set: categoryIds.map((cid) => ({ id: cid })) }
           : undefined,

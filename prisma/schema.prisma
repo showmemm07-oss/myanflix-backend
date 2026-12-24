@@ -751,9 +751,8 @@ model Movie {
   /// country) so nothing moved; the clients' labels key on these words.
   country       String?
   ageRating     AgeRating?
-  /// For an episode (seriesId set), this is vestigial and never consulted —
-  /// access is always inherited from the parent series' own accessType, the
-  /// same way isPremium used to be inherited before this field existed.
+  /// Always FREE: every movie and episode is free to watch, and a
+  /// subscription only decides the quality.
   accessType    AccessType       @default(FREE)
   status        MovieStatus      @default(DRAFT)
   /// Set only for episodes — null means a standalone movie.
@@ -834,10 +833,8 @@ model Series {
   releaseYear   Int
   /// Admin-set 0–10 rating, same meaning as Movie.rating: 0 = not rated yet.
   rating        Float        @default(0)
-  /// The whole show is one product — episodes are never gated individually;
-  /// this accessType governs every season and episode, including ones added
-  /// later. An episode's own Movie.accessType is never consulted.
-  accessType    AccessType   @default(SUBSCRIPTION)
+  /// Always FREE, as for movies.
+  accessType    AccessType   @default(FREE)
   /// Show-level visibility: regular users only ever see PUBLISHED series.
   /// New series start DRAFT and go live only via an explicit admin publish.
   status        SeriesStatus @default(DRAFT)

@@ -1232,6 +1232,26 @@ describe('UploadsService', () => {
       expect(videosService.create).not.toHaveBeenCalled();
     });
 
+    it('rejects an episode bundle without a 480p or lower rendition, as a movie', async () => {
+      prisma.movie.findUnique.mockResolvedValue({
+        id: 'movie-1',
+        status: MovieStatus.UPLOADING,
+        title: 'Ep 1',
+        seriesId: 'series-9',
+      });
+
+      await expect(
+        service.finalizeExternalUpload(
+          'movie-1',
+          { relativePaths: ['hls/master.m3u8', 'hls/1080p/index.m3u8'] },
+          ACTOR,
+        ),
+      ).rejects.toThrow(
+        'A movie bundle must include a playable 480p or lower rendition',
+      );
+      expect(videosService.create).not.toHaveBeenCalled();
+    });
+
     it('finalizes an HLS-only bundle and registers both SRT subtitle tracks', async () => {
       videosService.findLatestForMovie.mockResolvedValue(null);
       await service.finalizeExternalUpload(

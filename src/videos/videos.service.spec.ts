@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import {
   AccessType,
   MovieStatus,
@@ -312,18 +312,16 @@ describe('VideosService — getStreamInfo', () => {
     service = module.get(VideosService);
   });
 
-  it('403s a USER without an active subscription on a SUBSCRIPTION episode, before any URL is minted', async () => {
-    await expect(
-      service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER),
-    ).rejects.toThrow(ForbiddenException);
+  it('plays an episode on the Free list for a USER without a subscription, as it does a movie', async () => {
+    const result = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
 
     expect(prisma.userSubscription.findFirst).toHaveBeenCalledWith({
       where: { userId: 'user-1', expiresAt: { gt: expect.any(Date) } },
       orderBy: { expiresAt: 'desc' },
       select: { expiresAt: true },
     });
-    expect(minioService.signedPlaybackUrl).not.toHaveBeenCalled();
-    expect(minioService.playbackUrl).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ playlistUrl: `signed:${FREE_MASTER_KEY}`, maxVideoHeight: 480 });
+    expect(minioService.signedPlaybackUrl).not.toHaveBeenCalledWith(MASTER_KEY, expect.anything());
   });
 
   it('lets a subscribed USER through', async () => {
@@ -423,22 +421,19 @@ describe('VideosService — getStreamInfo', () => {
     expect(result.playlistUrl).toBe(`signed:${MASTER_KEY}`);
   });
 
-  it('gates an episode by the parent series, not its own accessType', async () => {
-    prisma.movie.findUnique.mockResolvedValue({
-      id: MOVIE_ID,
-      status: MovieStatus.PUBLISHED,
-      accessType: AccessType.FREE,
-      seriesId: 'series-1',
-      series: {
-        status: SeriesStatus.PUBLISHED,
-        accessType: AccessType.SUBSCRIPTION,
-      },
+  it('never hands a USER without a subscription the 720p or 1080p rungs of an episode', async () => {
+    prisma.video.findFirst.mockResolvedValue({
+      ...readyVideo,
+      renditions: ['480p', '1080p', '360p', '720p'].map((resolution) => ({
+        resolution,
+        playlistPath: `videos/${MOVIE_ID}/hls/${resolution}/index.m3u8`,
+      })),
     });
 
-    await expect(
-      service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER),
-    ).rejects.toThrow(ForbiddenException);
-    expect(minioService.signedPlaybackUrl).not.toHaveBeenCalled();
+    const result = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
+
+    expect(result.qualities.map(({ label }) => label)).toEqual(['480p', '360p']);
+    expect(result.upgradeQuality).toBe('1080p');
   });
 
   it('404s when the movie does not exist', async () => {
@@ -454,9 +449,8 @@ describe('VideosService — getStreamInfo', () => {
    * ever sent a playable link for a title the catalogue would show them —
    * the same rule as MoviesService.findByIdOrThrow — so an archived, draft
    * or not-yet-released title, or an episode of a show that is not
-   * PUBLISHED, answers exactly like an id that does not exist. Checked
-   * before the subscription lookup, so a non-subscriber cannot tell an
-   * unpublished title from a missing one by getting a 403 instead of a 404.
+   * PUBLISHED, answers exactly like an id that does not exist, and before
+   * anything else about the viewer or the video is looked up.
    */
   describe('unpublished titles', () => {
     const standalone = (status: MovieStatus) => ({
@@ -494,7 +488,7 @@ describe('VideosService — getStreamInfo', () => {
       },
     );
 
-    it('404s (not 403) a non-subscriber on an unpublished SUBSCRIPTION title — no existence leak', async () => {
+    it('404s a non-subscriber on an unpublished title — no existence leak', async () => {
       prisma.movie.findUnique.mockResolvedValue({
         ...standalone(MovieStatus.ARCHIVED),
         accessType: AccessType.SUBSCRIPTION,
@@ -650,24 +644,19 @@ describe('VideosService — getStreamInfo', () => {
       select: {
         status: true,
         seriesId: true,
-        series: { select: { status: true, accessType: true } },
+        series: { select: { status: true } },
       },
     });
   });
 
-  it('keeps the order: visibility 404, then the subscription 403, and only then the video is loaded and signed', async () => {
-    // A USER without a subscription on a SUBSCRIPTION title: the video is
-    // never even read.
-    await expect(
-      service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER),
-    ).rejects.toThrow(ForbiddenException);
-    expect(prisma.video.findFirst).not.toHaveBeenCalled();
-
-    // With a subscription: subscription check strictly before the video read.
-    prisma.userSubscription.findFirst.mockResolvedValue({ expiresAt: PREMIUM_EXPIRY });
+  it('keeps the order: visibility, then the subscription, and only then is the video loaded and signed', async () => {
     await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
+
     expect(
-      prisma.userSubscription.findFirst.mock.invocationCallOrder.at(-1)!,
+      prisma.movie.findUnique.mock.invocationCallOrder[0],
+    ).toBeLessThan(prisma.userSubscription.findFirst.mock.invocationCallOrder[0]);
+    expect(
+      prisma.userSubscription.findFirst.mock.invocationCallOrder[0],
     ).toBeLessThan(prisma.video.findFirst.mock.invocationCallOrder[0]);
   });
 

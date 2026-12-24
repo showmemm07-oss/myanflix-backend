@@ -1,11 +1,5 @@
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
-  ForbiddenException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
-import {
-  AccessType,
   MovieStatus,
   Role,
   SeriesStatus,
@@ -169,13 +163,14 @@ export class VideosService {
     /** Only with locked links: what the player unlocks the pieces with. */
     key?: string;
   }> {
-    // Standalone movies are free. Episodes use the access rule of their series.
+    // Every movie and episode is free to watch; a subscription decides the
+    // quality, not whether the title opens.
     const movie = await this.prisma.movie.findUnique({
       where: { id: movieId },
       select: {
         status: true,
         seriesId: true,
-        series: { select: { status: true, accessType: true } },
+        series: { select: { status: true } },
       },
     });
     if (!movie) throw new NotFoundException('Movie not found');
@@ -192,14 +187,6 @@ export class VideosService {
         select: { expiresAt: true },
       });
       premiumExpiry = activeSubscription?.expiresAt;
-      if (
-        movie.series?.accessType === AccessType.SUBSCRIPTION &&
-        !activeSubscription
-      ) {
-        throw new ForbiddenException(
-          'An active subscription is required to start streaming',
-        );
-      }
     }
 
     // Load the media after checking whether the viewer can open the title.
