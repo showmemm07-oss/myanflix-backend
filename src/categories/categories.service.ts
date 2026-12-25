@@ -3,12 +3,42 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import {
+  MovieStatus,
+  Prisma,
+  Role,
+  SeriesStatus,
+} from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { categorySnapshot } from '../audit/audit-snapshots';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import type { CreateCategoryDto } from './dto/create-category.dto';
 import type { UpdateCategoryDto } from './dto/update-category.dto';
+
+/**
+ * The titles a category holds, as the caller's category page lists them:
+ * standalone movies (an episode is reached through its show) and shows. A
+ * regular user only ever sees PUBLISHED titles, so their counts are narrowed
+ * the same way — the rule the actor counts follow.
+ */
+function titleCountInclude(viewerRole: Role | undefined) {
+  const publishedOnly = viewerRole === Role.USER;
+  return {
+    _count: {
+      select: {
+        movies: {
+          where: publishedOnly
+            ? { seriesId: null, status: MovieStatus.PUBLISHED }
+            : { seriesId: null },
+        },
+        series: {
+          where: publishedOnly ? { status: SeriesStatus.PUBLISHED } : {},
+        },
+      },
+    },
+  } satisfies Prisma.CategoryInclude;
+}
 
 @Injectable()
 export class CategoriesService {
@@ -17,23 +47,24 @@ export class CategoriesService {
     private readonly audit: AuditService,
   ) {}
 
-  async findAll() {
+  async findAll(viewerRole?: Role) {
     const categories = await this.prisma.category.findMany({
       orderBy: { name: 'asc' },
-      include: { _count: { select: { movies: true } } },
+      include: titleCountInclude(viewerRole),
     });
     return categories.map((c) => ({
       id: c.id,
       name: c.name,
       description: c.description,
       movieCount: c._count.movies,
+      seriesCount: c._count.series,
     }));
   }
 
-  async findByIdOrThrow(id: string) {
+  async findByIdOrThrow(id: string, viewerRole?: Role) {
     const category = await this.prisma.category.findUnique({
       where: { id },
-      include: { _count: { select: { movies: true } } },
+      include: titleCountInclude(viewerRole),
     });
     if (!category) throw new NotFoundException('Category not found');
     return {
@@ -41,6 +72,7 @@ export class CategoriesService {
       name: category.name,
       description: category.description,
       movieCount: category._count.movies,
+      seriesCount: category._count.series,
     };
   }
 
