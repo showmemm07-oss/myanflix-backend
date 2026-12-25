@@ -833,6 +833,9 @@ model Series {
   releaseYear   Int
   /// Admin-set 0–10 rating, same meaning as Movie.rating: 0 = not rated yet.
   rating        Float        @default(0)
+  /// Staff-chosen, same meaning as Movie.ageRating: null = unrated. TMDB does
+  /// not fill it (its TV ratings are a different scale).
+  ageRating     AgeRating?
   /// Always FREE, as for movies.
   accessType    AccessType   @default(FREE)
   /// Show-level visibility: regular users only ever see PUBLISHED series.

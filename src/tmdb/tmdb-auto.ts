@@ -50,8 +50,8 @@ export interface TmdbAuto {
 
 /**
  * The comparable values of a title, movie or series alike. A series has no
- * runtime, director or age rating column: its view carries their empty
- * placeholders (0, null, null) and those three fields are never asked about.
+ * runtime or director column, and TMDB does not fill its age rating: its view
+ * carries empty placeholders (0, null, null) and those three are never asked about.
  */
 export interface TmdbTitleView {
   title: string;

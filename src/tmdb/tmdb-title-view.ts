@@ -64,8 +64,9 @@ export function seriesView(row: SeriesViewSource): TmdbTitleView {
     title: row.title,
     description: row.description,
     releaseYear: row.releaseYear,
-    // A series has no runtime, director or age rating column: their empty
-    // placeholders, and those three fields are never asked about.
+    // A series has no runtime or director column, and TMDB does not fill its
+    // age rating (staff choose it): empty placeholders, and none of the three
+    // is ever asked about.
     duration: 0,
     genre: row.genre,
     language: row.language,

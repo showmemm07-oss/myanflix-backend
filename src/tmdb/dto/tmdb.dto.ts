@@ -86,7 +86,7 @@ export class ApplyMovieTmdbDto extends TmdbEntryDto {
   fields!: TmdbField[];
 }
 
-/** POST /tmdb/series/:id/apply — a series has no runtime, director or age rating to name. */
+/** POST /tmdb/series/:id/apply — TMDB fills no runtime, director or age rating for a series. */
 export class ApplySeriesTmdbDto extends TmdbEntryDto {
   @IsArray()
   @ArrayUnique()

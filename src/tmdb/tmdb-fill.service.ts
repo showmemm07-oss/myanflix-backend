@@ -371,7 +371,7 @@ export class TmdbFillService {
     },
     view: seriesView,
     write: (tx, id, data) => {
-      // A series has no runtime, director or age rating column.
+      // No runtime or director column; a show's age rating is staff's alone.
       const columns: TitleColumns = { ...data.columns };
       delete columns.duration;
       delete columns.director;

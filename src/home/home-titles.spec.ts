@@ -132,6 +132,7 @@ describe('title cards — the description in each language', () => {
     releaseYear: 2026,
     rating: 0,
     accessType: 'SUBSCRIPTION' as const,
+    ageRating: null,
   };
 
   it('reads descriptionMm for movies and series, and not for books (Book has no such column)', () => {
@@ -152,6 +153,13 @@ describe('title cards — the description in each language', () => {
       description: 'A film about lanterns',
       descriptionMm: 'မီးပုံးများ အကြောင်း ဇာတ်ကား',
     });
+  });
+
+  it('a series card carries its age rating', () => {
+    expect(SERIES_CARD_SELECT).toMatchObject({ ageRating: true });
+    expect(
+      seriesCard({ ...seriesRow, ageRating: 'PG13' as const }),
+    ).toHaveProperty('ageRating', 'PG13');
   });
 
   it('a series card carries both texts', () => {

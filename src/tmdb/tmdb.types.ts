@@ -30,7 +30,7 @@ export const TMDB_MOVIE_FIELDS = [
 
 export type TmdbField = (typeof TMDB_MOVIE_FIELDS)[number];
 
-/** A series has no runtime, director or age rating column, so it has ten. */
+/** TMDB fills no runtime, director or age rating for a series, so it has ten. */
 export const TMDB_SERIES_FIELDS: readonly TmdbField[] =
   TMDB_MOVIE_FIELDS.filter(
     (field) =>

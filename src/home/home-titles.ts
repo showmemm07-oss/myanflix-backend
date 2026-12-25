@@ -159,6 +159,7 @@ export const SERIES_CARD_SELECT = {
   releaseYear: true,
   rating: true,
   accessType: true,
+  ageRating: true,
 } satisfies Prisma.SeriesSelect;
 
 export const BOOK_CARD_SELECT = {
@@ -212,7 +213,7 @@ export function seriesCard(row: SeriesCardRow): ShowcaseTitle {
     durationMinutes: null,
     rating: row.rating,
     accessType: row.accessType,
-    ageRating: null,
+    ageRating: row.ageRating,
     author: null,
   };
 }

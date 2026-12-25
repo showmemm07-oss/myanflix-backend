@@ -14,7 +14,7 @@ import {
   MinLength,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { AccessType } from '../../generated/prisma/client';
+import { AccessType, AgeRating } from '../../generated/prisma/client';
 
 export class CreateSeriesDto {
   @IsString()
@@ -88,6 +88,11 @@ export class CreateSeriesDto {
   @Min(0)
   @Max(10)
   rating?: number;
+
+  /** Same contract as CreateMovieDto.ageRating: null clears it back to "Unrated". */
+  @IsOptional()
+  @IsEnum(AgeRating)
+  ageRating?: AgeRating | null;
 
   /**
    * One access type for the whole show — episodes are never gated individually.

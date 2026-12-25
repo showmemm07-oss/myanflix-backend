@@ -398,7 +398,7 @@ export function mapMovieDetails(details: TmdbMovieDetails): TmdbProposal {
   };
 }
 
-/** A show's details in our words. A series has no runtime, director or age rating column. */
+/** A show's details in our words. No runtime or director; the age rating is left to staff. */
 export function mapTvDetails(details: TmdbTvDetails): TmdbProposal {
   const { genre, categoryWords } = mapGenres(details.genres);
   return {

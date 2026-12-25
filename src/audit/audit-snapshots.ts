@@ -153,6 +153,7 @@ export function seriesSnapshot(series: SeriesSnapshotInput): Snapshot {
     country: nullIfUndefined(series.country),
     releaseYear: nullIfUndefined(series.releaseYear),
     rating: nullIfUndefined(series.rating),
+    ageRating: nullIfUndefined(series.ageRating),
     accessType: nullIfUndefined(series.accessType),
     status: nullIfUndefined(series.status),
     posterUrl: nullIfUndefined(series.posterUrl),
