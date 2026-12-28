@@ -645,10 +645,12 @@ export class UsersService {
           withdrawalCodeSetAt: null,
           withdrawalCodeFailedCount: 0,
           withdrawalCodeLockedUntil: null,
+          withdrawalCodeStaffResetAt: null,
           status: UserStatus.CLOSED,
         },
       });
       await this.sessions.revokeAll(user.id, { client: tx });
+      await tx.withdrawalCodeRequest.deleteMany({ where: { userId: user.id } });
 
       if (user.phone) {
         await tx.otpCode.deleteMany({ where: { phone: user.phone } });

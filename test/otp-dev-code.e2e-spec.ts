@@ -10,15 +10,14 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { OtpCodeHasher } from '../src/otp/otp-code.hasher';
-import { OtpService } from '../src/otp/otp.service';
 import { OtpPurpose, Role } from '../src/generated/prisma/client';
 
 /**
  * OTP_DEV_CODE end to end, against the real test database (e2e-setup.ts):
  * every code request answers exactly as usual but stores the keyed hash of
  * the fixed dev code and queues no SMS; the normal verify paths (sign-up,
- * password reset, withdrawal-code reset) accept it; a wrong code still
- * spends a try; the resend cooldown still applies.
+ * password reset) accept it; a wrong code still spends a try; the resend
+ * cooldown still applies.
  */
 describe('OTP_DEV_CODE (e2e)', () => {
   let app: INestApplication<App>;
@@ -134,18 +133,6 @@ describe('OTP_DEV_CODE (e2e)', () => {
       .post('/api/auth/password/reset')
       .send({ phone, code: E2E_OTP_DEV_CODE, newPassword: PASSWORD })
       .expect(200);
-    expect(await prisma.smsMessage.count({ where: { phone } })).toBe(0);
-  });
-
-  it('withdrawal-code reset purpose: stored as the dev code hash, verifies, no SMS', async () => {
-    const phone = newPhone();
-    const otp = app.get(OtpService);
-    await otp.requestOtp(phone, OtpPurpose.WITHDRAWAL_CODE_RESET);
-    const row = await prisma.otpCode.findFirstOrThrow({ where: { phone } });
-    expect(row.codeHash).toBe(hasher.hash(phone, E2E_OTP_DEV_CODE));
-    await expect(
-      otp.verifyOtp(phone, E2E_OTP_DEV_CODE, OtpPurpose.WITHDRAWAL_CODE_RESET),
-    ).resolves.toBeUndefined();
     expect(await prisma.smsMessage.count({ where: { phone } })).toBe(0);
   });
 });

@@ -20,6 +20,7 @@ import { AuditService } from '../audit/audit.service';
 import { withdrawalSnapshot } from '../audit/audit-snapshots';
 import { MinioService } from '../common/storage/minio.service';
 import { StorageService } from '../common/storage/storage.service';
+import { newCodeAfterReset } from '../withdrawal-code/withdrawal-code.rules';
 import { WithdrawalCodeService } from '../withdrawal-code/withdrawal-code.service';
 import { decimalToNumber } from '../common/utils/decimal.util';
 import {
@@ -148,6 +149,7 @@ const USER_HIDDEN_WITHDRAWAL_KEYS = [
   'riskLevel',
   'riskReasons',
   'holdTransactionId',
+  'newCodeAfterResetAt',
 ] as const satisfies readonly (keyof Withdrawal)[];
 
 function omitKeys<T extends object, K extends string>(
@@ -449,6 +451,10 @@ export class WithdrawalsService {
             status: TransactionStatus.PENDING,
           },
         });
+        const { withdrawalCodeStaffResetAt } = await tx.user.findUniqueOrThrow({
+          where: { id: userId },
+          select: { withdrawalCodeStaffResetAt: true },
+        });
         const withdrawal = await tx.withdrawal
           .create({
             data: {
@@ -463,6 +469,10 @@ export class WithdrawalsService {
               // submitted with it.
               bankName: dto.bankName ?? null,
               holdTransactionId: hold.id,
+              newCodeAfterResetAt: newCodeAfterReset(
+                withdrawalCodeStaffResetAt,
+                new Date(),
+              ),
             },
           })
           .catch((error: unknown) => {
@@ -502,6 +512,7 @@ export class WithdrawalsService {
               accountNumber: withdrawal.accountNumber,
               bankName: withdrawal.bankName,
               status: withdrawal.status,
+              newCodeAfterResetAt: withdrawal.newCodeAfterResetAt,
               createdAt: withdrawal.createdAt,
             });
             this.realtimeGateway.notifyUserBalanceUpdated(
@@ -1642,6 +1653,7 @@ export class WithdrawalsService {
       riskLevel?: BankRiskLevel | null;
       riskReasons?: string[];
       bankTransaction?: { id: string } | null;
+      newCodeAfterResetAt?: Date | null;
       payoutPreparation?: Prisma.WithdrawalPayoutPreparationGetPayload<
         (typeof PAYOUT_PREPARATION_SUMMARY)['payoutPreparation']
       > | null;
@@ -1674,6 +1686,7 @@ export class WithdrawalsService {
       riskReasons: view.riskReasons,
       hasBankScreenshot: Boolean(withdrawal.transferScreenshotKey),
       bankTransactionId: withdrawal.bankTransaction?.id ?? null,
+      newCodeAfterResetAt: withdrawal.newCodeAfterResetAt ?? null,
       ...(preparation !== undefined && {
         payoutState: preparation
           ? payoutPreparationState(preparation, now.getTime())

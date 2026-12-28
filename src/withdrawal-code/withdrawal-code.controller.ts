@@ -10,11 +10,10 @@ import {
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ThrottleAuth } from '../common/throttling/throttling.config';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
+import { AskSupportDto } from './dto/ask-support.dto';
 import { ChangeWithdrawalCodeDto } from './dto/change-withdrawal-code.dto';
-import { ConfirmWithdrawalCodeResetDto } from './dto/confirm-withdrawal-code-reset.dto';
 import { CreateWithdrawalCodeDto } from './dto/create-withdrawal-code.dto';
 import { VerifyWithdrawalCodeDto } from './dto/verify-withdrawal-code.dto';
-import { VerifyWithdrawalCodeResetDto } from './dto/verify-withdrawal-code-reset.dto';
 import { WithdrawalCodeService } from './withdrawal-code.service';
 
 /**
@@ -24,10 +23,10 @@ import { WithdrawalCodeService } from './withdrawal-code.service';
  * controller so UsersController's class-level USERS.VIEW floor never
  * applies. Nothing here returns the code or its hash.
  *
- * Every route that judges a code (or sends an SMS) carries @ThrottleAuth:
- * the per-account bucket keys on the signed-in user. The 5-try / 15-minute
- * lock in WithdrawalCodeService is the real limit on guessing; the HTTP
- * buckets only stop floods.
+ * Every route that judges a code (or asks staff for a new one) carries
+ * @ThrottleAuth: the per-account bucket keys on the signed-in user. The 5-try
+ * / 15-minute lock in WithdrawalCodeService is the real limit on guessing;
+ * the HTTP buckets only stop floods.
  */
 @Controller('users/me/withdrawal-code')
 export class WithdrawalCodeController {
@@ -73,31 +72,14 @@ export class WithdrawalCodeController {
     );
   }
 
-  /** "Forgot code?" — texts a code to the account phone. */
-  @Post('reset/request')
-  @HttpCode(HttpStatus.OK)
-  @ThrottleAuth('otpRequest')
-  requestReset(@CurrentUser() user: AuthenticatedUser) {
-    return this.withdrawalCode.requestReset(user.id);
-  }
-
-  @Post('reset/verify')
+  /** "Forgot code?" — asks staff, who review it, for a new code. */
+  @Post('ask-support')
   @HttpCode(HttpStatus.OK)
   @ThrottleAuth('credential')
-  verifyReset(
+  askSupport(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: VerifyWithdrawalCodeResetDto,
+    @Body() dto: AskSupportDto,
   ) {
-    return this.withdrawalCode.verifyReset(user.id, dto.otpCode);
-  }
-
-  @Post('reset/confirm')
-  @HttpCode(HttpStatus.OK)
-  @ThrottleAuth('credential')
-  confirmReset(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: ConfirmWithdrawalCodeResetDto,
-  ) {
-    return this.withdrawalCode.confirmReset(user.id, dto);
+    return this.withdrawalCode.askSupport(user.id, dto.contact);
   }
 }

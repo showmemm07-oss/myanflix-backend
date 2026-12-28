@@ -1,24 +1,26 @@
 import { Module } from '@nestjs/common';
-import { JwtModule } from '@nestjs/jwt';
-import { OtpModule } from '../otp/otp.module';
+import { RealtimeModule } from '../realtime/realtime.module';
+import { WithdrawalCodeAdminController } from './withdrawal-code-admin.controller';
+import { WithdrawalCodeAdminService } from './withdrawal-code-admin.service';
+import { WithdrawalCodeRequestsController } from './withdrawal-code-requests.controller';
 import { WithdrawalCodeController } from './withdrawal-code.controller';
 import { WithdrawalCodeService } from './withdrawal-code.service';
 
 /**
- * The withdrawal code: the /users/me/withdrawal-code routes, and the
- * service WithdrawalsService asks before every withdrawal. PrismaService
- * and ConfigService are global.
+ * The withdrawal code: the /users/me/withdrawal-code routes, the customers
+ * who forgot theirs and staff's answer to them, and the service
+ * WithdrawalsService asks before every withdrawal.
+ * PrismaService and ConfigService are global.
  */
 @Module({
-  imports: [
-    OtpModule,
-    // The reset step token passes its own secret and expiry on every
-    // sign/verify call (like AuthModule's), so this only makes JwtService
-    // injectable.
-    JwtModule.register({}),
+  imports: [RealtimeModule],
+  // "me" first: the staff controller's ":id" would match it too.
+  controllers: [
+    WithdrawalCodeController,
+    WithdrawalCodeAdminController,
+    WithdrawalCodeRequestsController,
   ],
-  controllers: [WithdrawalCodeController],
-  providers: [WithdrawalCodeService],
+  providers: [WithdrawalCodeService, WithdrawalCodeAdminService],
   exports: [WithdrawalCodeService],
 })
 export class WithdrawalCodeModule {}

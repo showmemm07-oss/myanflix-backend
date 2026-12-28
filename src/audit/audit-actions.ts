@@ -276,6 +276,14 @@ export const AUDIT_ACTIONS = [
    */
   define('user.wallet_adjust', USERS, 'user'),
   /**
+   * Staff accepted a customer's request for a new withdrawal code, which
+   * removed the forgotten one. Metadata carries the reason and when the
+   * customer asked; the code and its hash are never written anywhere.
+   */
+  define('user.withdrawal_code_reset', USERS, 'user'),
+  /** Staff rejected the customer's request, and the code stayed. */
+  define('user.withdrawal_code_request_close', USERS, 'user'),
+  /**
    * Self-service "forgot password" (POST /auth/password/reset, H-8): phone +
    * SMS code + new password. The owner is the actor (the row is forced past
    * the end-user filter); every session was revoked. No values, ever.

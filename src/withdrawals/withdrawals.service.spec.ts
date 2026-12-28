@@ -279,6 +279,7 @@ describe('WithdrawalsService', () => {
           accountNumber: '09123456789',
           bankName: null,
           holdTransactionId: 'txn-hold-1',
+          newCodeAfterResetAt: null,
         },
       });
       expect(
@@ -395,6 +396,7 @@ describe('WithdrawalsService', () => {
           accountNumber: '09999999999',
           bankName: 'AYA Bank',
           holdTransactionId: 'txn-hold-1',
+          newCodeAfterResetAt: null,
         },
       });
       // The only profile read in create() is for the username on the realtime
@@ -454,6 +456,44 @@ describe('WithdrawalsService', () => {
       expect(gateway.notifyAdminsWithdrawalCreated).toHaveBeenCalledWith(
         expect.objectContaining({ username: 'john', displayName: null }),
       );
+    });
+
+    it('marks a request made soon after a new code that followed a staff reset, for staff only', async () => {
+      walletService.getByUserId.mockResolvedValue({
+        balance: new Prisma.Decimal(100000),
+      });
+      const newCodeAt = new Date(Date.now() - 60_000);
+      prisma.user.findUniqueOrThrow.mockResolvedValue({
+        username: 'john',
+        withdrawalCodeStaffResetAt: newCodeAt,
+      });
+      prisma.withdrawal.create.mockImplementation(
+        ({ data }: { data: object }) => Promise.resolve(makeWithdrawal(data)),
+      );
+
+      const answer = await service.create('user-1', {
+        amount: 5000,
+        accountType: 'KBZPay',
+        accountName: 'Ko Ko',
+        accountNumber: '09123456789',
+        withdrawalCode: WITHDRAWAL_CODE,
+      });
+
+      // Written with the request itself, after the account row is locked, so
+      // a reset at the same moment cannot slip in between.
+      expect(prisma.withdrawal.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          newCodeAfterResetAt: newCodeAt,
+        }) as object,
+      });
+      expect(lockAccountStatusMock.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.user.findUniqueOrThrow.mock.invocationCallOrder[0],
+      );
+      expect(gateway.notifyAdminsWithdrawalCreated).toHaveBeenCalledWith(
+        expect.objectContaining({ newCodeAfterResetAt: newCodeAt }),
+      );
+      // The customer is never told that the request is marked.
+      expect(answer).not.toHaveProperty('newCodeAfterResetAt');
     });
 
     it('rejects a request for more than the available wallet balance, without creating anything', async () => {
@@ -741,6 +781,22 @@ describe('WithdrawalsService', () => {
         transactionCode: '123456',
         occurredAt: new Date('2026-12-07T08:59:31.000Z'),
       });
+    });
+
+    it('shows staff the mark saved on the request, whatever happened to the code since', async () => {
+      const newCodeAt = new Date('2026-12-20T08:00:00.000Z');
+      prisma.withdrawal.findMany.mockResolvedValue([
+        makeWithdrawal({ id: 'marked', newCodeAfterResetAt: newCodeAt }),
+        makeWithdrawal({ id: 'plain', newCodeAfterResetAt: null }),
+      ]);
+      prisma.withdrawal.count.mockResolvedValue(2);
+
+      const { items } = await service.findAllAdmin({});
+
+      expect(items.map((w) => [w.id, w.newCodeAfterResetAt])).toEqual([
+        ['marked', newCodeAt],
+        ['plain', null],
+      ]);
     });
 
     it('leaves createdAt undefined when no date range is given, so existing queries are untouched', async () => {
@@ -1737,6 +1793,7 @@ describe('WithdrawalsService — bank verification', () => {
         matchStatus: 'SUSPICIOUS',
         riskReasons: ['DUPLICATE_PAYOUT_CODE'],
         transferScreenshotKey: 'x',
+        newCodeAfterResetAt: new Date(),
       }),
     ]);
     const { items } = await service.findAllForUser('user-1', {});
@@ -1748,6 +1805,7 @@ describe('WithdrawalsService — bank verification', () => {
       'transferEventKey',
       'bankCheckedAt',
       'transferAmount',
+      'newCodeAfterResetAt',
     ]) {
       expect(items[0]).not.toHaveProperty(key);
     }

@@ -30,14 +30,6 @@ export const WITHDRAWAL_CODE_ERRORS = {
   MISMATCH: 'WITHDRAWAL_CODE_MISMATCH',
   /** 400 — PUT change with a new code equal to the current one. */
   SAME: 'WITHDRAWAL_CODE_SAME',
-  /** 409 — "forgot code" on an account with no phone to text. */
-  RESET_NO_PHONE: 'WITHDRAWAL_CODE_RESET_NO_PHONE',
-  /** 400 — the SMS code is wrong, expired or already used. */
-  RESET_SMS_INVALID: 'WITHDRAWAL_CODE_RESET_SMS_INVALID',
-  /** 400 — 5 wrong tries on this SMS code: send a new one. */
-  RESET_SMS_TOO_MANY: 'WITHDRAWAL_CODE_RESET_SMS_TOO_MANY',
-  /** 400 — the reset step token is missing, expired or already used. */
-  RESET_EXPIRED: 'WITHDRAWAL_CODE_RESET_EXPIRED',
   /**
    * 503 — the server cannot check this account's code right now: it was
    * saved under a WITHDRAWAL_CODE_PEPPER this server no longer has (a
@@ -127,34 +119,6 @@ export const withdrawalCodeSame = () =>
     HttpStatus.BAD_REQUEST,
     E.SAME,
     'Use a code different from your old one.',
-  );
-
-export const withdrawalCodeResetNoPhone = () =>
-  new CodedHttpException(
-    HttpStatus.CONFLICT,
-    E.RESET_NO_PHONE,
-    'Your account has no phone number to send a code to. Please contact support.',
-  );
-
-export const withdrawalCodeResetSmsInvalid = () =>
-  new CodedHttpException(
-    HttpStatus.BAD_REQUEST,
-    E.RESET_SMS_INVALID,
-    'Wrong or expired code. Try again.',
-  );
-
-export const withdrawalCodeResetSmsTooMany = () =>
-  new CodedHttpException(
-    HttpStatus.BAD_REQUEST,
-    E.RESET_SMS_TOO_MANY,
-    'Too many wrong tries. Send a new code.',
-  );
-
-export const withdrawalCodeResetExpired = () =>
-  new CodedHttpException(
-    HttpStatus.BAD_REQUEST,
-    E.RESET_EXPIRED,
-    'This step has expired. Please start again.',
   );
 
 export const withdrawalCodeUnavailable = () =>

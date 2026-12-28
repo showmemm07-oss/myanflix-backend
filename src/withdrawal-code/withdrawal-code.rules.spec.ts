@@ -1,6 +1,7 @@
 import {
   isSixDigitCode,
   isTooEasyWithdrawalCode,
+  newCodeAfterReset,
   normalizeCodeInput,
 } from './withdrawal-code.rules';
 
@@ -28,7 +29,7 @@ describe('withdrawal code rules', () => {
   });
 
   describe('normalizeCodeInput', () => {
-    it('strips the space a pasted SMS code ("482 913") keeps, and any other whitespace', () => {
+    it('strips the space a pasted code ("482 913") keeps, and any other whitespace', () => {
       expect(normalizeCodeInput('482 913')).toBe('482913');
       expect(normalizeCodeInput(' 48\t29 13\n')).toBe('482913');
     });
@@ -111,6 +112,25 @@ describe('withdrawal code rules', () => {
     it('judges only a 6-digit code (anything else is a format error first)', () => {
       expect(isTooEasyWithdrawalCode('1234')).toBe(false);
       expect(isTooEasyWithdrawalCode('')).toBe(false);
+    });
+  });
+
+  describe('newCodeAfterReset', () => {
+    const newCodeAt = new Date('2026-12-20T08:00:00.000Z');
+
+    it.each([
+      ['the same moment', '2026-12-20T08:00:00.000Z', newCodeAt],
+      ['the 7th day', '2026-12-27T08:00:00.000Z', newCodeAt],
+      ['after 7 days', '2026-12-27T08:00:00.001Z', null],
+      ['before the new code', '2026-12-20T07:59:59.999Z', null],
+    ])('a request at %s', (_when, requestedAt, expected) => {
+      expect(newCodeAfterReset(newCodeAt, new Date(requestedAt))).toEqual(
+        expected,
+      );
+    });
+
+    it('never warns when staff never reset the code', () => {
+      expect(newCodeAfterReset(null, newCodeAt)).toBeNull();
     });
   });
 });

@@ -135,6 +135,8 @@ describe('audit action catalogue', () => {
       'user.status_change',
       'user.role_change',
       'user.wallet_adjust',
+      'user.withdrawal_code_reset',
+      'user.withdrawal_code_request_close',
       'user.password_reset',
       'user.account_delete',
       // STAFF
@@ -220,6 +222,7 @@ describe('audit action catalogue', () => {
     expect(categoryOf('lottery_claim.reject')).toBe(AuditCategory.FINANCE);
     expect(categoryOf('lottery_claim.reopen')).toBe(AuditCategory.FINANCE);
     expect(categoryOf('user.wallet_adjust')).toBe(AuditCategory.USERS);
+    expect(categoryOf('user.withdrawal_code_reset')).toBe(AuditCategory.USERS);
     expect(categoryOf('user.password_reset')).toBe(AuditCategory.USERS);
     expect(categoryOf('user.account_delete')).toBe(AuditCategory.USERS);
     expect(categoryOf('staff.password_reset')).toBe(AuditCategory.STAFF);

@@ -893,6 +893,7 @@ describe('UsersService — deleteOwnAccount (H-16)', () => {
     comment: { updateMany: jest.Mock };
     feedback: { updateMany: jest.Mock };
     searchQuery: { updateMany: jest.Mock };
+    withdrawalCodeRequest: { deleteMany: jest.Mock };
   };
   let prisma: {
     user: { findUnique: jest.Mock };
@@ -947,6 +948,9 @@ describe('UsersService — deleteOwnAccount (H-16)', () => {
       comment: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       feedback: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       searchQuery: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      withdrawalCodeRequest: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
     };
     prisma = {
       user: { findUnique: jest.fn().mockResolvedValue(owner) },
@@ -1002,6 +1006,7 @@ describe('UsersService — deleteOwnAccount (H-16)', () => {
       withdrawalCodeSetAt: null,
       withdrawalCodeFailedCount: 0,
       withdrawalCodeLockedUntil: null,
+      withdrawalCodeStaffResetAt: null,
       status: UserStatus.CLOSED,
     });
     // The stored password is a hash of nothing anyone knows.
@@ -1014,9 +1019,12 @@ describe('UsersService — deleteOwnAccount (H-16)', () => {
     expect(tx.user.delete).not.toHaveBeenCalled();
   });
 
-  it('scrubs the traces that identify the person: codes sent to the phone, and IP addresses', async () => {
+  it('scrubs the traces that identify the person: codes sent to the phone, IP addresses, and how support could reach them', async () => {
     await service.deleteOwnAccount(caller);
 
+    expect(tx.withdrawalCodeRequest.deleteMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID },
+    });
     expect(tx.otpCode.deleteMany).toHaveBeenCalledWith({
       where: { phone: owner.phone },
     });

@@ -755,12 +755,13 @@ describe('RealtimeGateway — permission rooms (H-3)', () => {
     },
   ];
 
-  const MONEY_ROOMS = [
+  const ALL_ROOMS = [
     'perm:DEPOSITS.VIEW',
     'perm:WITHDRAWALS.VIEW',
     'perm:BANK_TRANSACTIONS.VIEW',
     'perm:PAYMENT_ACCOUNTS.VIEW',
     'perm:FINANCE.VIEW',
+    'perm:USERS.WITHDRAWAL_CODE_RESET',
   ];
 
   function staff(
@@ -827,11 +828,11 @@ describe('RealtimeGateway — permission rooms (H-3)', () => {
     expect(socket.disconnect).not.toHaveBeenCalled();
   });
 
-  it('a Super Admin joins every money room', async () => {
+  it('a Super Admin joins every permission room', async () => {
     const socket = makeSocket('s1');
     await connect(socket, staff('super-1', Role.SUPER_ADMIN));
 
-    expect(permRooms(socket)).toEqual([...MONEY_ROOMS].sort());
+    expect(permRooms(socket)).toEqual([...ALL_ROOMS].sort());
   });
 
   it('an ADMIN-enum account moved onto a narrow custom role gets NO money pushes', async () => {
@@ -875,7 +876,7 @@ describe('RealtimeGateway — permission rooms (H-3)', () => {
     expect(permRooms(socket)).toEqual([]);
   });
 
-  it('every money event goes to its own permission room only', () => {
+  it('every staff event goes to its own permission room only', () => {
     const emit = jest.fn();
     const to = jest.fn().mockReturnValue({ emit });
     gateway.server = { to } as never;
@@ -883,16 +884,19 @@ describe('RealtimeGateway — permission rooms (H-3)', () => {
     gateway.notifyAdminsDepositCreated({ id: 'dep-1' } as never);
     gateway.notifyAdminsWithdrawalCreated({ id: 'wd-1' } as never);
     gateway.notifyAdminsPaymentAccountUpdated({ paymentAccountId: 'acct-1' });
+    gateway.notifyAdminsWithdrawalCodeRequestsChanged();
 
     expect(to.mock.calls).toEqual([
       ['perm:DEPOSITS.VIEW'],
       ['perm:WITHDRAWALS.VIEW'],
       [['perm:PAYMENT_ACCOUNTS.VIEW', 'perm:FINANCE.VIEW']],
+      ['perm:USERS.WITHDRAWAL_CODE_RESET'],
     ]);
     expect(emit.mock.calls.map(([event]) => event as string)).toEqual([
       'deposit.created',
       'withdrawal.created',
       'payment-account.updated',
+      'withdrawal-code-requests.changed',
     ]);
   });
 

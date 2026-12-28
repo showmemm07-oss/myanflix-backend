@@ -1118,15 +1118,18 @@ describe('System role seeds', () => {
    * (53 -> 54). ADS (advertisements, 2026-11-04) added ADS.VIEW and
    * ADS.MANAGE (88 -> 90), INSERTed for ADMIN only (54 -> 56): pre-roll
    * ads are marketing, not content ingestion.
+   *
+   * USERS.WITHDRAWAL_CODE_RESET (90 -> 91) is INSERTed for no role: only
+   * SUPER_ADMIN has it until the owner gives it to a role.
    */
-  it('has the expected seed sizes (90 / 56 / 24 / 0, matching the migrations)', () => {
+  it('has the expected seed sizes (91 / 56 / 24 / 0, matching the migrations)', () => {
     expect({
       SUPER_ADMIN: seedFor(Role.SUPER_ADMIN).permissions.length,
       ADMIN: seedFor(Role.ADMIN).permissions.length,
       CONTENT_UPLOADER: seedFor(Role.CONTENT_UPLOADER).permissions.length,
       USER: seedFor(Role.USER).permissions.length,
     }).toEqual({
-      SUPER_ADMIN: 90,
+      SUPER_ADMIN: 91,
       ADMIN: 56,
       CONTENT_UPLOADER: 24,
       USER: 0,

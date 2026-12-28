@@ -6,7 +6,7 @@ import {
 } from './permission-catalogue';
 
 describe('permission catalogue', () => {
-  it('declares 24 modules and 90 MODULE.ACTION permissions', () => {
+  it('declares 24 modules and 91 MODULE.ACTION permissions', () => {
     // 76 + DEPOSITS.BANK_EVIDENCE + WITHDRAWALS.BANK_EVIDENCE (bank
     // verification: the balance-revealing screenshot streams) + the
     // BANK_TRANSACTIONS module (VIEW, BANK_EVIDENCE) for the phone-monitor's
@@ -16,7 +16,7 @@ describe('permission catalogue', () => {
     // RESULTS_PUBLISH for the results and the awarded prizes;
     // CLAIMS_CONFIRM for paying or rejecting a prize claim).
     expect(PERMISSION_CATALOGUE).toHaveLength(24);
-    expect(ALL_PERMISSIONS).toHaveLength(90);
+    expect(ALL_PERMISSIONS).toHaveLength(91);
   });
 
   it('declares the LOTTERY module with exactly VIEW, DREAMS_MANAGE, DRAWS_MANAGE, SETTINGS_MANAGE, RESULTS_PUBLISH and CLAIMS_CONFIRM', () => {
@@ -93,6 +93,11 @@ describe('permission catalogue', () => {
             key: 'WALLET_ADJUST',
             label: 'Wallet Adjust',
             permission: 'USERS.WALLET_ADJUST',
+          },
+          {
+            key: 'WITHDRAWAL_CODE_RESET',
+            label: 'Withdrawal Code Reset',
+            permission: 'USERS.WITHDRAWAL_CODE_RESET',
           },
         ],
       });

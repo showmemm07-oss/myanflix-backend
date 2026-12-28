@@ -45,7 +45,7 @@ const STATUS = {
   lockedUntil: null,
   triesLeft: 5,
   maxTries: 5,
-  canResetBySms: true,
+  supportAskedAt: null,
 };
 
 /**
@@ -64,15 +64,7 @@ describe('WithdrawalCodeController (HTTP contract)', () => {
       create: jest.fn().mockResolvedValue(STATUS),
       verify: jest.fn().mockResolvedValue(STATUS),
       change: jest.fn().mockResolvedValue(STATUS),
-      requestReset: jest.fn().mockResolvedValue({
-        sent: true,
-        resendAfterSeconds: 60,
-        expiresInSeconds: 300,
-      }),
-      verifyReset: jest
-        .fn()
-        .mockResolvedValue({ resetToken: 'tok', expiresInSeconds: 600 }),
-      confirmReset: jest.fn().mockResolvedValue(STATUS),
+      askSupport: jest.fn().mockResolvedValue(STATUS),
     };
     const moduleRef = await Test.createTestingModule({
       imports: [ThrottlerModule.forRoot(buildThrottlerOptions())],
@@ -132,7 +124,7 @@ describe('WithdrawalCodeController (HTTP contract)', () => {
     expect(service.create).toHaveBeenCalledWith('user-1', '582904', '582904');
   });
 
-  it('POST verify / PUT change / reset routes answer 200 with their payloads', async () => {
+  it('POST verify / PUT change answer 200 with their payloads', async () => {
     await as('u').post(`${BASE}/verify`, { code: '582904' }).expect(200);
     expect(service.verify).toHaveBeenCalledWith('u', '582904');
 
@@ -149,30 +141,36 @@ describe('WithdrawalCodeController (HTTP contract)', () => {
       '371940',
       '371940',
     );
+  });
 
-    const sent = await as('u').post(`${BASE}/reset/request`).expect(200);
-    expect(sent.body.data).toEqual({
-      sent: true,
-      resendAfterSeconds: 60,
-      expiresInSeconds: 300,
-    });
+  it.each(['request', 'verify', 'confirm'])(
+    'has no reset/%s: a forgotten code only goes through staff',
+    async (step) => {
+      await as('u').post(`${BASE}/reset/${step}`).expect(404);
+    },
+  );
 
-    const verified = await as('u')
-      .post(`${BASE}/reset/verify`, { otpCode: '482 913' })
+  it('ask-support takes an optional contact of at most 100 characters', async () => {
+    const path = `${BASE}/ask-support`;
+    const res = await as('u')
+      .post(path, { contact: '  Viber 09 777 888 999 ' })
       .expect(200);
-    expect(service.verifyReset).toHaveBeenCalledWith('u', '482913');
-    expect(verified.body.data).toEqual({
-      resetToken: 'tok',
-      expiresInSeconds: 600,
-    });
-
-    await as('u')
-      .post(`${BASE}/reset/confirm`, { resetToken: 'tok', newCode: '371940' })
-      .expect(200);
-    expect(service.confirmReset).toHaveBeenCalledWith(
+    expect(res.body).toEqual({ success: true, data: STATUS });
+    expect(service.askSupport).toHaveBeenLastCalledWith(
       'u',
-      expect.objectContaining({ resetToken: 'tok', newCode: '371940' }),
+      'Viber 09 777 888 999',
     );
+    for (const body of [{}, { contact: '   ' }]) {
+      await as('u').post(path, body).expect(200);
+      expect(service.askSupport).toHaveBeenLastCalledWith('u', undefined);
+    }
+
+    service.askSupport.mockClear();
+    await as('u')
+      .post(path, { contact: 'x'.repeat(101) })
+      .expect(400);
+    await as('u').post(path, { userId: 'someone-else' }).expect(400);
+    expect(service.askSupport).not.toHaveBeenCalled();
   });
 
   it('a coded refusal reaches the client as { success:false, message, code, ...extra }', async () => {
@@ -243,11 +241,11 @@ describe('WithdrawalCodeController (HTTP contract)', () => {
     await as('user-b').post(`${BASE}/verify`, { code: '582904' }).expect(200);
   });
 
-  it('throttles SMS requests like /auth/otp/request: 4 per account per 2 minutes', async () => {
-    for (let i = 0; i < 4; i += 1) {
-      await as('user-a').post(`${BASE}/reset/request`).expect(200);
+  it('throttles requests for a new code per account too', async () => {
+    for (let i = 0; i < 10; i += 1) {
+      await as('user-a').post(`${BASE}/ask-support`).expect(200);
     }
-    await as('user-a').post(`${BASE}/reset/request`).expect(429);
-    await as('user-b').post(`${BASE}/reset/request`).expect(200);
+    await as('user-a').post(`${BASE}/ask-support`).expect(429);
+    await as('user-b').post(`${BASE}/ask-support`).expect(200);
   });
 });

@@ -1,20 +1,11 @@
-import {
-  ConflictException,
-  Logger,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { ForbiddenException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import * as bcrypt from 'bcrypt';
-import { OtpPurpose } from '../generated/prisma/client';
+import { Role } from '../generated/prisma/client';
 import { CodedHttpException } from '../common/errors/coded-http.exception';
-import {
-  OTP_INVALID_MESSAGE,
-  OTP_TOO_MANY_ATTEMPTS_MESSAGE,
-  OtpService,
-} from '../otp/otp.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { WithdrawalCodeHasher } from './withdrawal-code.hasher';
 import { WithdrawalCodeService } from './withdrawal-code.service';
 
@@ -23,21 +14,21 @@ import { WithdrawalCodeService } from './withdrawal-code.service';
 jest.mock('../auth/password.constants', () => ({ PASSWORD_SALT_ROUNDS: 4 }));
 
 const USER_ID = 'user-1';
-const PHONE = '+959123456789';
 const CODE = '582904';
 const NEW_CODE = '371940';
-const JWT_SECRET = 'test-jwt-secret-value';
 const PEPPER = 'unit-test-withdrawal-code-pepper-0123456789';
 const FIFTEEN_MINUTES = 15 * 60 * 1000;
 const T0 = new Date('2026-10-05T08:00:00.000Z');
 
 interface Row {
   id: string;
-  phone: string | null;
+  role: Role;
   withdrawalCodeHash: string | null;
   withdrawalCodeSetAt: Date | null;
   withdrawalCodeFailedCount: number;
   withdrawalCodeLockedUntil: Date | null;
+  withdrawalCodeStaffResetAt: Date | null;
+  withdrawalCodeRequest: { contact?: string; createdAt: Date } | null;
 }
 
 type Where = Partial<Record<keyof Row, unknown>>;
@@ -48,7 +39,7 @@ function sameValue(a: unknown, b: unknown): boolean {
   return a === b;
 }
 
-function pick(row: Row, select: Record<string, boolean>) {
+function pick(row: Row, select: Record<string, unknown>) {
   return Object.fromEntries(
     Object.keys(select)
       .filter((key) => select[key])
@@ -74,7 +65,7 @@ function makePrisma(row: Row) {
           select,
         }: {
           where: { id: string };
-          select: Record<string, boolean>;
+          select: Record<string, unknown>;
         }) => {
           statements.push('findUnique');
           return Promise.resolve(
@@ -100,6 +91,25 @@ function makePrisma(row: Row) {
           return Promise.resolve({ count: matches ? 1 : 0 });
         },
       ),
+    },
+    withdrawalCodeRequest: {
+      createMany: jest.fn(
+        ({ data }: { data: Array<{ userId: string; contact?: string }> }) => {
+          const added = row.withdrawalCodeRequest === null;
+          if (added) {
+            row.withdrawalCodeRequest = {
+              contact: data[0].contact,
+              createdAt: new Date(),
+            };
+          }
+          return Promise.resolve({ count: added ? 1 : 0 });
+        },
+      ),
+      deleteMany: jest.fn(() => {
+        const count = row.withdrawalCodeRequest ? 1 : 0;
+        row.withdrawalCodeRequest = null;
+        return Promise.resolve({ count });
+      }),
     },
     $queryRaw: jest.fn(
       (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -130,8 +140,7 @@ async function refusal(promise: Promise<unknown>): Promise<CodedHttpException> {
 describe('WithdrawalCodeService', () => {
   let row: Row;
   let prisma: ReturnType<typeof makePrisma>;
-  let otp: { requestOtp: jest.Mock; verifyOtp: jest.Mock };
-  let jwt: JwtService;
+  let gateway: { notifyAdminsWithdrawalCodeRequestsChanged: jest.Mock };
   let service: WithdrawalCodeService;
 
   async function setCode(code: string) {
@@ -162,32 +171,23 @@ describe('WithdrawalCodeService', () => {
     });
     row = {
       id: USER_ID,
-      phone: PHONE,
+      role: Role.USER,
       withdrawalCodeHash: null,
       withdrawalCodeSetAt: null,
       withdrawalCodeFailedCount: 0,
       withdrawalCodeLockedUntil: null,
+      withdrawalCodeStaffResetAt: null,
+      withdrawalCodeRequest: null,
     };
     prisma = makePrisma(row);
-    otp = {
-      requestOtp: jest.fn().mockResolvedValue(undefined),
-      verifyOtp: jest.fn().mockResolvedValue(undefined),
-    };
-    jwt = new JwtService({});
+    gateway = { notifyAdminsWithdrawalCodeRequestsChanged: jest.fn() };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
         WithdrawalCodeService,
         { provide: PrismaService, useValue: prisma },
-        { provide: OtpService, useValue: otp },
-        { provide: JwtService, useValue: jwt },
-        {
-          provide: ConfigService,
-          useValue: {
-            get: (key: string) =>
-              key === 'JWT_SECRET' ? JWT_SECRET : undefined,
-          },
-        },
+        { provide: ConfigService, useValue: { get: () => undefined } },
+        { provide: RealtimeGateway, useValue: gateway },
       ],
     }).compile();
     service = moduleRef.get(WithdrawalCodeService);
@@ -198,20 +198,13 @@ describe('WithdrawalCodeService', () => {
   });
 
   describe('getStatus', () => {
-    it('no code yet: hasCode false, 5 tries, SMS reset possible', async () => {
+    it('no code yet: hasCode false, 5 tries, no request waiting', async () => {
       await expect(service.getStatus(USER_ID)).resolves.toEqual({
         hasCode: false,
         lockedUntil: null,
         triesLeft: 5,
         maxTries: 5,
-        canResetBySms: true,
-      });
-    });
-
-    it('an account without a phone cannot reset by SMS', async () => {
-      row.phone = null;
-      await expect(service.getStatus(USER_ID)).resolves.toMatchObject({
-        canResetBySms: false,
+        supportAskedAt: null,
       });
     });
 
@@ -247,10 +240,10 @@ describe('WithdrawalCodeService', () => {
       expect(json).not.toContain(CODE);
       expect(Object.keys(status).sort()).toEqual(
         [
-          'canResetBySms',
           'hasCode',
           'lockedUntil',
           'maxTries',
+          'supportAskedAt',
           'triesLeft',
         ].sort(),
       );
@@ -269,7 +262,19 @@ describe('WithdrawalCodeService', () => {
         true,
       );
       expect(row.withdrawalCodeSetAt).toEqual(T0);
+      expect(row.withdrawalCodeStaffResetAt).toBeNull();
       expect(JSON.stringify(status)).not.toContain(row.withdrawalCodeHash);
+    });
+
+    it('after a staff reset, the staff warning starts with the new code', async () => {
+      row.withdrawalCodeStaffResetAt = new Date(T0.getTime() - 30 * 86_400_000);
+
+      await service.create(USER_ID, CODE, CODE);
+
+      expect(row.withdrawalCodeStaffResetAt).toEqual(T0);
+      await expect(
+        service.assertValidForWithdrawal(USER_ID, CODE),
+      ).resolves.toBeUndefined();
     });
 
     it('works without the optional confirm', async () => {
@@ -656,252 +661,114 @@ describe('WithdrawalCodeService', () => {
     });
   });
 
-  describe('forgot code (SMS reset)', () => {
+  describe('forgot code: asking staff for a new one', () => {
+    const waiting = { createdAt: new Date(T0.getTime() - 60_000) };
+
     beforeEach(() => setCode(CODE));
 
-    describe('requestReset', () => {
-      it('texts a WITHDRAWAL_CODE_RESET code to the account phone through OtpService', async () => {
-        await expect(service.requestReset(USER_ID)).resolves.toEqual({
-          sent: true,
-          resendAfterSeconds: 60,
-          expiresInSeconds: 300,
-        });
-        expect(otp.requestOtp).toHaveBeenCalledWith(
-          PHONE,
-          OtpPurpose.WITHDRAWAL_CODE_RESET,
-        );
+    it('puts the customer on the list once, and tells open staff screens', async () => {
+      await expect(
+        service.askSupport(USER_ID, 'Viber 09 777 888 999'),
+      ).resolves.toMatchObject({
+        hasCode: true,
+        supportAskedAt: T0.toISOString(),
       });
+      expect(row.withdrawalCodeRequest?.contact).toBe('Viber 09 777 888 999');
+      expect(prisma.statements[0]).toMatch(/FOR UPDATE\|user-1$/);
+      expect(
+        gateway.notifyAdminsWithdrawalCodeRequestsChanged,
+      ).toHaveBeenCalledTimes(1);
 
-      it('409 NOT_SET with no code (nothing to forget) — no SMS spent', async () => {
-        row.withdrawalCodeHash = null;
-        const error = await refusal(service.requestReset(USER_ID));
-        expect(error.code).toBe('WITHDRAWAL_CODE_NOT_SET');
-        expect(otp.requestOtp).not.toHaveBeenCalled();
+      advance(60_000);
+      await expect(
+        service.askSupport(USER_ID, 'something else'),
+      ).resolves.toMatchObject({ supportAskedAt: T0.toISOString() });
+      expect(row.withdrawalCodeRequest?.contact).toBe('Viber 09 777 888 999');
+      expect(
+        gateway.notifyAdminsWithdrawalCodeRequestsChanged,
+      ).toHaveBeenCalledTimes(1);
+    });
+
+    it('works while the code is locked, and changes neither the code nor the lock', async () => {
+      row.withdrawalCodeFailedCount = 5;
+      row.withdrawalCodeLockedUntil = new Date(T0.getTime() + FIFTEEN_MINUTES);
+
+      const { withdrawalCodeHash, withdrawalCodeLockedUntil } = row;
+
+      await expect(service.askSupport(USER_ID)).resolves.toMatchObject({
+        hasCode: true,
+        lockedUntil: withdrawalCodeLockedUntil.toISOString(),
+        supportAskedAt: T0.toISOString(),
       });
-
-      it('409 RESET_NO_PHONE for an account without a phone', async () => {
-        row.phone = null;
-        const error = await refusal(service.requestReset(USER_ID));
-        expect(error.getStatus()).toBe(409);
-        expect(error.code).toBe('WITHDRAWAL_CODE_RESET_NO_PHONE');
-        expect(otp.requestOtp).not.toHaveBeenCalled();
-      });
-
-      it("passes OtpService's cooldown / cap refusals through unchanged", async () => {
-        const cooldown = new ConflictException(
-          'Please wait before requesting another code',
-        );
-        otp.requestOtp.mockRejectedValue(cooldown);
-        await expect(service.requestReset(USER_ID)).rejects.toBe(cooldown);
+      expect(row).toMatchObject({
+        withdrawalCodeHash,
+        withdrawalCodeLockedUntil,
+        withdrawalCodeFailedCount: 5,
       });
     });
 
-    describe('verifyReset', () => {
-      it('spends the SMS code (purpose WITHDRAWAL_CODE_RESET) and returns a 10-minute reset token', async () => {
-        const result = await service.verifyReset(USER_ID, '482913');
+    it('409 NOT_SET with no code (nothing to forget)', async () => {
+      row.withdrawalCodeHash = null;
 
-        expect(otp.verifyOtp).toHaveBeenCalledWith(
-          PHONE,
-          '482913',
-          OtpPurpose.WITHDRAWAL_CODE_RESET,
-        );
-        expect(result.expiresInSeconds).toBe(600);
-        expect(typeof result.resetToken).toBe('string');
-      });
+      const error = await refusal(service.askSupport(USER_ID));
 
-      it("OtpService's 401 becomes a coded 400 — a 401 would sign the user out", async () => {
-        otp.verifyOtp.mockRejectedValue(
-          new UnauthorizedException(OTP_INVALID_MESSAGE),
-        );
-        const invalid = await refusal(service.verifyReset(USER_ID, '482913'));
-        expect(invalid.getStatus()).toBe(400);
-        expect(invalid.code).toBe('WITHDRAWAL_CODE_RESET_SMS_INVALID');
-        expect(invalid.message).toBe('Wrong or expired code. Try again.');
-
-        otp.verifyOtp.mockRejectedValue(
-          new UnauthorizedException(OTP_TOO_MANY_ATTEMPTS_MESSAGE),
-        );
-        const tooMany = await refusal(service.verifyReset(USER_ID, '482913'));
-        expect(tooMany.getStatus()).toBe(400);
-        expect(tooMany.code).toBe('WITHDRAWAL_CODE_RESET_SMS_TOO_MANY');
-      });
-
-      it('a malformed SMS code is refused without touching OtpService', async () => {
-        const error = await refusal(service.verifyReset(USER_ID, '48291'));
-        expect(error.code).toBe('WITHDRAWAL_CODE_RESET_SMS_INVALID');
-        expect(otp.verifyOtp).not.toHaveBeenCalled();
-      });
-
-      it('409 RESET_NO_PHONE for an account without a phone', async () => {
-        row.phone = null;
-        const error = await refusal(service.verifyReset(USER_ID, '482913'));
-        expect(error.code).toBe('WITHDRAWAL_CODE_RESET_NO_PHONE');
-      });
+      expect(error.getStatus()).toBe(409);
+      expect(error.code).toBe('WITHDRAWAL_CODE_NOT_SET');
+      expect(row.withdrawalCodeRequest).toBeNull();
     });
 
-    describe('confirmReset', () => {
-      it('with the reset token: sets the new code and clears the lock and the count', async () => {
-        row.withdrawalCodeFailedCount = 5;
-        row.withdrawalCodeLockedUntil = new Date(
-          T0.getTime() + FIFTEEN_MINUTES,
-        );
-        const { resetToken } = await service.verifyReset(USER_ID, '482913');
+    it('refuses a staff account: staff cannot accept its request', async () => {
+      row.role = Role.ADMIN;
 
-        await expect(
-          service.confirmReset(USER_ID, {
-            resetToken,
-            newCode: NEW_CODE,
-            confirm: NEW_CODE,
-          }),
-        ).resolves.toMatchObject({
-          hasCode: true,
-          triesLeft: 5,
-          lockedUntil: null,
-        });
-
-        await expect(
-          bcrypt.compare(NEW_CODE, row.withdrawalCodeHash!),
-        ).resolves.toBe(true);
-        expect(row.withdrawalCodeFailedCount).toBe(0);
-        expect(row.withdrawalCodeLockedUntil).toBeNull();
-        expect(row.withdrawalCodeSetAt).toEqual(T0);
-        // The new code works at once.
-        await expect(
-          service.assertValidForWithdrawal(USER_ID, NEW_CODE),
-        ).resolves.toBeUndefined();
-      });
-
-      it('the token is single use: a second confirm is 400 RESET_EXPIRED', async () => {
-        const { resetToken } = await service.verifyReset(USER_ID, '482913');
-        await service.confirmReset(USER_ID, { resetToken, newCode: NEW_CODE });
-        advance(1000);
-
-        const error = await refusal(
-          service.confirmReset(USER_ID, { resetToken, newCode: '640275' }),
-        );
-        expect(error.getStatus()).toBe(400);
-        expect(error.code).toBe('WITHDRAWAL_CODE_RESET_EXPIRED');
-        await expect(
-          bcrypt.compare(NEW_CODE, row.withdrawalCodeHash!),
-        ).resolves.toBe(true);
-      });
-
-      it('a token issued before the code changed is refused', async () => {
-        const { resetToken } = await service.verifyReset(USER_ID, '482913');
-        advance(1000);
-        await service.change(USER_ID, CODE, NEW_CODE);
-
-        const error = await refusal(
-          service.confirmReset(USER_ID, { resetToken, newCode: '640275' }),
-        );
-        expect(error.code).toBe('WITHDRAWAL_CODE_RESET_EXPIRED');
-      });
-
-      it('an expired token (over 10 minutes) is refused', async () => {
-        const { resetToken } = await service.verifyReset(USER_ID, '482913');
-        advance(10 * 60 * 1000 + 1000);
-
-        const error = await refusal(
-          service.confirmReset(USER_ID, { resetToken, newCode: NEW_CODE }),
-        );
-        expect(error.code).toBe('WITHDRAWAL_CODE_RESET_EXPIRED');
-      });
-
-      it("another account's token, a sign-in token and garbage are all refused", async () => {
-        const { resetToken } = await service.verifyReset(USER_ID, '482913');
-        const otherUser = await refusal(
-          service.confirmReset('user-2', { resetToken, newCode: NEW_CODE }),
-        );
-        expect(otherUser.code).toBe('WITHDRAWAL_CODE_RESET_EXPIRED');
-
-        const accessToken = await jwt.signAsync(
-          { sub: USER_ID, pur: 'withdrawal-code-reset', v: 0 },
-          { secret: JWT_SECRET, expiresIn: 600 },
-        );
-        const signIn = await refusal(
-          service.confirmReset(USER_ID, {
-            resetToken: accessToken,
-            newCode: NEW_CODE,
-          }),
-        );
-        expect(signIn.code).toBe('WITHDRAWAL_CODE_RESET_EXPIRED');
-
-        const garbage = await refusal(
-          service.confirmReset(USER_ID, {
-            resetToken: 'not-a-token',
-            newCode: NEW_CODE,
-          }),
-        );
-        expect(garbage.code).toBe('WITHDRAWAL_CODE_RESET_EXPIRED');
-        await expect(
-          bcrypt.compare(CODE, row.withdrawalCodeHash!),
-        ).resolves.toBe(true);
-      });
-
-      it('with the SMS code itself (one call): verifies it, then sets the code', async () => {
-        await service.confirmReset(USER_ID, {
-          otpCode: '482913',
-          newCode: NEW_CODE,
-        });
-
-        expect(otp.verifyOtp).toHaveBeenCalledWith(
-          PHONE,
-          '482913',
-          OtpPurpose.WITHDRAWAL_CODE_RESET,
-        );
-        await expect(
-          bcrypt.compare(NEW_CODE, row.withdrawalCodeHash!),
-        ).resolves.toBe(true);
-      });
-
-      it('a wrong SMS code in the one-call form: 400 RESET_SMS_INVALID, code unchanged', async () => {
-        otp.verifyOtp.mockRejectedValue(
-          new UnauthorizedException(OTP_INVALID_MESSAGE),
-        );
-        const error = await refusal(
-          service.confirmReset(USER_ID, {
-            otpCode: '482913',
-            newCode: NEW_CODE,
-          }),
-        );
-        expect(error.code).toBe('WITHDRAWAL_CODE_RESET_SMS_INVALID');
-        await expect(
-          bcrypt.compare(CODE, row.withdrawalCodeHash!),
-        ).resolves.toBe(true);
-      });
-
-      it.each([
-        ['111111', undefined, 'WITHDRAWAL_CODE_TOO_EASY'],
-        [NEW_CODE, '371941', 'WITHDRAWAL_CODE_MISMATCH'],
-        ['3719', undefined, 'WITHDRAWAL_CODE_INVALID_FORMAT'],
-      ])(
-        'new %p / confirm %p: 400 %s BEFORE the SMS code is spent',
-        async (newCode, confirm, expected) => {
-          const error = await refusal(
-            service.confirmReset(USER_ID, {
-              otpCode: '482913',
-              newCode,
-              confirm,
-            }),
-          );
-          expect(error.code).toBe(expected);
-          expect(otp.verifyOtp).not.toHaveBeenCalled();
-        },
+      await expect(service.askSupport(USER_ID)).rejects.toBeInstanceOf(
+        ForbiddenException,
       );
+      expect(row.withdrawalCodeRequest).toBeNull();
+    });
 
-      it('needs exactly one of resetToken / otpCode', async () => {
-        await expect(
-          service.confirmReset(USER_ID, { newCode: NEW_CODE }),
-        ).rejects.toMatchObject({ status: 400 });
-        await expect(
-          service.confirmReset(USER_ID, {
-            newCode: NEW_CODE,
-            otpCode: '482913',
-            resetToken: 'x',
-          }),
-        ).rejects.toMatchObject({ status: 400 });
-        expect(otp.verifyOtp).not.toHaveBeenCalled();
-      });
+    it.each([
+      ['a withdrawal', () => service.assertValidForWithdrawal(USER_ID, CODE)],
+      ['a check', () => service.verify(USER_ID, CODE)],
+      ['a change', () => service.change(USER_ID, CODE, NEW_CODE)],
+    ])('closes by itself when %s proves the code works', async (_name, act) => {
+      row.withdrawalCodeRequest = waiting;
+
+      await act();
+
+      expect(row.withdrawalCodeRequest).toBeNull();
+      expect(
+        gateway.notifyAdminsWithdrawalCodeRequestsChanged,
+      ).toHaveBeenCalledTimes(1);
+    });
+
+    it('until staff accept, a customer who asked gets no new code without the old one', async () => {
+      row.withdrawalCodeRequest = waiting;
+      const before = row.withdrawalCodeHash;
+
+      const refusals = [
+        await refusal(service.create(USER_ID, NEW_CODE, NEW_CODE)),
+        await refusal(service.verify(USER_ID, '111222')),
+        await refusal(service.change(USER_ID, '111222', NEW_CODE)),
+      ];
+
+      expect(refusals.map((error) => error.code)).toEqual([
+        'WITHDRAWAL_CODE_ALREADY_SET',
+        'WITHDRAWAL_CODE_WRONG',
+        'WITHDRAWAL_CODE_WRONG',
+      ]);
+      expect(row.withdrawalCodeHash).toBe(before);
+      expect(row.withdrawalCodeRequest).toBe(waiting);
+      expect(
+        gateway.notifyAdminsWithdrawalCodeRequestsChanged,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('a right code without a request does not disturb staff screens', async () => {
+      await service.verify(USER_ID, CODE);
+
+      expect(
+        gateway.notifyAdminsWithdrawalCodeRequestsChanged,
+      ).not.toHaveBeenCalled();
     });
   });
 
@@ -916,13 +783,12 @@ describe('WithdrawalCodeService', () => {
 
     function serviceWith(env: Record<string, string | undefined>) {
       const config = {
-        get: (key: string) => (key === 'JWT_SECRET' ? JWT_SECRET : env[key]),
+        get: (key: string) => env[key],
       } as unknown as ConfigService;
       return new WithdrawalCodeService(
         prisma as unknown as PrismaService,
-        otp as unknown as OtpService,
-        jwt,
         config,
+        gateway as unknown as RealtimeGateway,
       );
     }
 
@@ -947,7 +813,7 @@ describe('WithdrawalCodeService', () => {
       expect(wrong.message).toBe('Wrong code. 4 tries left.');
     });
 
-    it('a code saved before the pepper keeps working and is re-saved peppered on its next right entry — setAt (the reset-token version) unchanged', async () => {
+    it('a code saved before the pepper keeps working and is re-saved peppered on its next right entry — setAt unchanged', async () => {
       await setCode(CODE);
       const setAt = row.withdrawalCodeSetAt;
 
@@ -1007,23 +873,6 @@ describe('WithdrawalCodeService', () => {
         logged.mockRestore();
       },
     );
-
-    it('after a pepper change, "Forgot code" still sets a new code that works', async () => {
-      await serviceWith({
-        WITHDRAWAL_CODE_PEPPER: 'another-withdrawal-code-pepper-9876543210xyz',
-      }).create(USER_ID, CODE, CODE);
-
-      const { resetToken } = await peppered.verifyReset(USER_ID, '482913');
-      await peppered.confirmReset(USER_ID, {
-        resetToken,
-        newCode: NEW_CODE,
-        confirm: NEW_CODE,
-      });
-
-      await expect(
-        peppered.assertValidForWithdrawal(USER_ID, NEW_CODE),
-      ).resolves.toBeUndefined();
-    });
 
     it('change saves the new code peppered', async () => {
       await peppered.create(USER_ID, CODE, CODE);

@@ -42,7 +42,13 @@ export const PERMISSION_CATALOGUE = [
   {
     key: 'USERS',
     label: 'Users',
-    actions: ['VIEW', 'EDIT', 'SUSPEND', 'WALLET_ADJUST'],
+    actions: [
+      'VIEW',
+      'EDIT',
+      'SUSPEND',
+      'WALLET_ADJUST',
+      'WITHDRAWAL_CODE_RESET',
+    ],
   },
   {
     key: 'STAFF',

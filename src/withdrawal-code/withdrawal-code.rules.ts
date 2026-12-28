@@ -10,6 +10,8 @@ export const WITHDRAWAL_CODE_LENGTH = 6;
 export const WITHDRAWAL_CODE_MAX_TRIES = 5;
 /** How long the 5th wrong code in a row locks it. */
 export const WITHDRAWAL_CODE_LOCK_MS = 15 * 60 * 1000;
+/** How long requests stay marked for staff once a new code follows a staff reset. */
+export const STAFF_RESET_WARNING_MS = 7 * 24 * 60 * 60 * 1000;
 
 const SIX_DIGITS = /^\d{6}$/;
 
@@ -18,7 +20,7 @@ const MYANMAR_ZERO = 0x1040;
 
 /**
  * What a code field holds once the input noise is gone: whitespace removed
- * (a pasted "482 913" from the SMS keeps its space) and Myanmar digits
+ * (a code pasted as "482 913" keeps its space) and Myanmar digits
  * ၀-၉ turned into 0-9 (a website user on a Burmese keyboard). Anything
  * that is not a string is passed through for the validator to refuse.
  */
@@ -51,4 +53,20 @@ export function isTooEasyWithdrawalCode(code: string): boolean {
   }
   if (/^(\d\d)\1\1$/.test(code) || /^(\d\d\d)\1$/.test(code)) return true;
   return false;
+}
+
+/**
+ * Whoever is signed in makes the new code after a staff reset, so a
+ * withdrawal asked for in the 7 days after that needs a second look before
+ * staff pay. Answers when the new code was made, or null for no warning:
+ * what Withdrawal.newCodeAfterResetAt is given when the request is made.
+ * `staffResetAt` is User.withdrawalCodeStaffResetAt.
+ */
+export function newCodeAfterReset(
+  staffResetAt: Date | null,
+  requestedAt: Date,
+): Date | null {
+  if (!staffResetAt) return null;
+  const age = requestedAt.getTime() - staffResetAt.getTime();
+  return age >= 0 && age <= STAFF_RESET_WARNING_MS ? staffResetAt : null;
 }

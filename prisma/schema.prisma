@@ -34,9 +34,8 @@ enum UserStatus {
 /// What an OTP code was requested for. Every verify path accepts only its
 /// own: LOGIN for POST /auth/otp/verify, PASSWORD_RESET for POST
 /// /auth/password/reset (both requested through POST /auth/otp/request
-/// `purpose`), and WITHDRAWAL_CODE_RESET for the signed-in "forgot
-/// withdrawal code" flow (requested and verified only through
-/// /users/me/withdrawal-code/reset/*, never through /auth/otp/request).
+/// `purpose`). WITHDRAWAL_CODE_RESET is not used any more: since 2026-12-28 a
+/// forgotten withdrawal code goes through staff (WithdrawalCodeRequest).
 enum OtpPurpose {
   LOGIN
   PASSWORD_RESET
@@ -282,6 +281,8 @@ enum NotificationType {
   WITHDRAWAL_APPROVED
   WITHDRAWAL_REJECTED
   BALANCE_ADJUSTED
+  WITHDRAWAL_CODE_RESET
+  WITHDRAWAL_CODE_REQUEST_CLOSED
 }
 
 enum WalletAdjustmentDirection {
@@ -408,8 +409,13 @@ model User {
   withdrawalCodeFailedCount Int       @default(0)
   /// Set by the 5th wrong code in a row: until then every code — even the
   /// right one — is refused. A lock in the past means "lock over, counter
-  /// starts again from 0". The SMS reset clears it.
+  /// starts again from 0". A request that staff accept clears it.
   withdrawalCodeLockedUntil DateTime?
+  /// Staff accepted the request of a customer who forgot the code, which
+  /// removed it. Moves on to the moment the customer makes the new code: the
+  /// 7 days in which their withdrawals are marked
+  /// (Withdrawal.newCodeAfterResetAt) start there.
+  withdrawalCodeStaffResetAt DateTime?
 
   wallet                              Wallet?
   purchases                           Purchase[]
@@ -425,6 +431,7 @@ model User {
   paymentAccountsUpdated              PaymentAccount[]            @relation("PaymentAccountUpdatedBy")
   walletRequestReceipts               WalletRequestReceipt[]
   withdrawals                         Withdrawal[]
+  withdrawalCodeRequest               WithdrawalCodeRequest?
   withdrawalApprovals                 Withdrawal[]                @relation("WithdrawalApprovals")
   financeSettingsUpdates              FinanceSettings[]           @relation("FinanceSettingsUpdatedBy")
   peakUserStatsUpdates                PeakUserStats[]             @relation("PeakUserStatsUpdatedBy")
@@ -1676,6 +1683,10 @@ model Withdrawal {
   /// created before holds existed — approve debits those as it always did.
   /// RESTRICT: a ledger row that backs a hold can never be deleted.
   holdTransactionId        String?          @unique
+  /// Staff are warned before they pay this request: it was made in the 7 days
+  /// after a new withdrawal code that followed a staff reset (when that code
+  /// was made). Kept here, so a second reset cannot take the warning away.
+  newCodeAfterResetAt      DateTime?
   createdAt                DateTime         @default(now())
   updatedAt                DateTime         @updatedAt
 
@@ -2173,6 +2184,23 @@ model Feedback {
   @@index([userId])
   @@index([handledByUserId])
   @@map("feedback")
+}
+
+/// A customer who forgot their withdrawal code asked staff for a new one. The
+/// row exists only while it waits: it goes when staff accept or reject it, and
+/// when the customer remembers the code after all. What staff did stays in the
+/// audit log.
+model WithdrawalCodeRequest {
+  id        String   @id @default(uuid())
+  /// Unique: a customer waits in the list once.
+  userId    String   @unique
+  /// How staff can reach them, as the customer typed it. Nobody checked it.
+  contact   String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("withdrawal_code_requests")
 }
 
 /// One row per settled search — the log `MoviesService.findAll` never kept.

@@ -1,20 +1,13 @@
 import {
-  BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
-  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { JwtService } from '@nestjs/jwt';
-import { OtpPurpose, type Prisma } from '../generated/prisma/client';
+import { Role, type Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import {
-  OTP_CODE_TTL_MS,
-  OTP_RESEND_COOLDOWN_MS,
-  OTP_TOO_MANY_ATTEMPTS_MESSAGE,
-  OtpService,
-} from '../otp/otp.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import {
   WITHDRAWAL_CODE_LOCK_MS,
   WITHDRAWAL_CODE_MAX_TRIES,
@@ -29,10 +22,6 @@ import {
   withdrawalCodeMismatch,
   withdrawalCodeNotSet,
   withdrawalCodeRequired,
-  withdrawalCodeResetExpired,
-  withdrawalCodeResetNoPhone,
-  withdrawalCodeResetSmsInvalid,
-  withdrawalCodeResetSmsTooMany,
   withdrawalCodeSame,
   withdrawalCodeTooEasy,
   withdrawalCodeUnavailable,
@@ -48,45 +37,17 @@ export interface WithdrawalCodeStatus {
   /** Wrong codes left before the lock (0 while locked). */
   triesLeft: number;
   maxTries: number;
-  /** false: no phone on the account, so "Forgot code?" cannot text one. */
-  canResetBySms: boolean;
+  /** ISO time the customer asked staff for a new code; null when not waiting. */
+  supportAskedAt: string | null;
 }
-
-export interface WithdrawalCodeResetRequested {
-  sent: true;
-  /** The same-purpose resend wait OtpService enforces. */
-  resendAfterSeconds: number;
-  /** How long the SMS code works. */
-  expiresInSeconds: number;
-}
-
-export interface WithdrawalCodeResetVerified {
-  /** Proof for POST reset/confirm — single use, bound to this account. */
-  resetToken: string;
-  expiresInSeconds: number;
-}
-
-/** The step token reset/verify hands out (signed with its own secret). */
-interface ResetStepPayload {
-  sub: string;
-  pur: typeof RESET_STEP_PURPOSE;
-  /**
-   * The code version it was issued against: withdrawalCodeSetAt in epoch ms
-   * (0 = none). reset/confirm writes only while that is unchanged, and the
-   * write moves it, so one SMS check sets at most one new code.
-   */
-  v: number;
-}
-
-const RESET_STEP_PURPOSE = 'withdrawal-code-reset';
-const RESET_STEP_TTL_SECONDS = 10 * 60;
 
 type CheckOutcome =
   | { kind: 'not_set' }
   | { kind: 'unavailable' }
   | { kind: 'locked'; lockedUntil: Date }
   | { kind: 'wrong'; triesLeft: number }
-  | { kind: 'right' };
+  /** `requestClosed`: they were waiting for staff, and no longer are. */
+  | { kind: 'right'; requestClosed: boolean };
 
 /** Runs inside the check's transaction, with the account row locked. */
 type OnRight = (tx: Prisma.TransactionClient, now: Date) => Promise<void>;
@@ -95,14 +56,11 @@ const STATE_SELECT = {
   withdrawalCodeHash: true,
   withdrawalCodeFailedCount: true,
   withdrawalCodeLockedUntil: true,
-  phone: true,
+  withdrawalCodeStaffResetAt: true,
+  withdrawalCodeRequest: { select: { createdAt: true } },
 } satisfies Prisma.UserSelect;
 
 type CodeState = Prisma.UserGetPayload<{ select: typeof STATE_SELECT }>;
-
-function versionOf(setAt: Date | null): number {
-  return setAt ? setAt.getTime() : 0;
-}
 
 /**
  * The 6-digit withdrawal code (owner-approved 2026-10-05). Every POST
@@ -119,9 +77,10 @@ function versionOf(setAt: Date | null): number {
  *   that first takes the account row FOR UPDATE, so parallel guesses queue
  *   behind each other and each one sees the count the previous one wrote —
  *   no race lets a 6th guess through.
- * - "Forgot code": an SMS code (OtpPurpose.WITHDRAWAL_CODE_RESET, through
- *   the existing OtpService with its cooldown and caps) to the account
- *   phone, then a new code. That also clears the lock.
+ * - "Forgot code": the customer asks for a new code and staff review every
+ *   request (WithdrawalCodeAdminService). Only when they accept it is the old
+ *   code gone and a new one can be made. Without the old code there is no
+ *   other way, by the owner's choice (2026-12-28): no SMS code either.
  *
  * Never answers 401 (clients read it as "session expired"): every refusal
  * is a coded 400/409/423 from withdrawal-code.errors.ts.
@@ -133,9 +92,8 @@ export class WithdrawalCodeService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly otpService: OtpService,
-    private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly realtimeGateway: RealtimeGateway,
   ) {
     this.hasher = new WithdrawalCodeHasher(
       this.configService.get<string>('WITHDRAWAL_CODE_PEPPER') || undefined,
@@ -165,14 +123,19 @@ export class WithdrawalCodeService {
     const newCode = this.assertNewCode(code, confirm);
 
     const hash = await this.hasher.hash(newCode);
+    const now = new Date();
     // Conditional on "still no code": two racing creates set exactly one.
     const { count } = await this.prisma.user.updateMany({
       where: { id: userId, withdrawalCodeHash: null },
       data: {
         withdrawalCodeHash: hash,
-        withdrawalCodeSetAt: new Date(),
+        withdrawalCodeSetAt: now,
         withdrawalCodeFailedCount: 0,
         withdrawalCodeLockedUntil: null,
+        // After a staff reset, the 7 days of warnings start with the new code.
+        ...(state.withdrawalCodeStaffResetAt && {
+          withdrawalCodeStaffResetAt: now,
+        }),
       },
     });
     if (count !== 1) throw withdrawalCodeAlreadySet();
@@ -242,97 +205,36 @@ export class WithdrawalCodeService {
   }
 
   /**
-   * "Forgot code?" step 1: an SMS code to the account phone. OtpService's
-   * resend cooldown (60 s, per phone and purpose), hourly cap and SMS
-   * gateway refusals (409 / 503 / 400) pass through unchanged.
+   * "Forgot code?": puts the customer on the staff's "Code requests" list.
+   * Asking again while they wait changes nothing, and until staff accept, the
+   * old code still works.
    */
-  async requestReset(userId: string): Promise<WithdrawalCodeResetRequested> {
-    const state = await this.readState(userId);
-    if (!state.withdrawalCodeHash) throw withdrawalCodeNotSet();
-    if (!state.phone) throw withdrawalCodeResetNoPhone();
-    await this.otpService.requestOtp(
-      state.phone,
-      OtpPurpose.WITHDRAWAL_CODE_RESET,
-    );
-    return {
-      sent: true,
-      resendAfterSeconds: OTP_RESEND_COOLDOWN_MS / 1000,
-      expiresInSeconds: OTP_CODE_TTL_MS / 1000,
-    };
-  }
-
-  /**
-   * "Forgot code?" step 2 (the design checks the SMS code before the new
-   * code is typed): spends the SMS code and hands back a 10-minute,
-   * single-use resetToken for reset/confirm.
-   */
-  async verifyReset(
+  async askSupport(
     userId: string,
-    otpCode: string,
-  ): Promise<WithdrawalCodeResetVerified> {
-    const { phone, setAt } = await this.readResetState(userId);
-    await this.verifyResetSms(phone, otpCode);
-    const payload: ResetStepPayload = {
-      sub: userId,
-      pur: RESET_STEP_PURPOSE,
-      v: versionOf(setAt),
-    };
-    const resetToken = await this.jwtService.signAsync(payload, {
-      secret: this.resetStepSecret(),
-      expiresIn: RESET_STEP_TTL_SECONDS,
-    });
-    return { resetToken, expiresInSeconds: RESET_STEP_TTL_SECONDS };
-  }
-
-  /**
-   * "Forgot code?" last step: the new code, proven by the resetToken from
-   * verifyReset OR by the SMS code itself. The new code's rules are checked
-   * before the SMS code is spent. Clears the lock and the wrong-try count.
-   */
-  async confirmReset(
-    userId: string,
-    input: {
-      newCode: string;
-      confirm?: string;
-      resetToken?: string;
-      otpCode?: string;
-    },
+    contact?: string,
   ): Promise<WithdrawalCodeStatus> {
-    const hasToken = Boolean(input.resetToken);
-    const hasOtp = Boolean(input.otpCode);
-    if (hasToken === hasOtp) {
-      throw new BadRequestException(
-        'Send either resetToken or otpCode, not both.',
-      );
-    }
-    const next = this.assertNewCode(input.newCode, input.confirm);
-
-    let version: number;
-    if (input.resetToken) {
-      version = await this.readResetToken(input.resetToken, userId);
-    } else {
-      const { phone, setAt } = await this.readResetState(userId);
-      await this.verifyResetSms(phone, input.otpCode ?? '');
-      version = versionOf(setAt);
-    }
-
-    const hash = await this.hasher.hash(next);
-    // Writes only while the code is still the version the SMS check saw:
-    // the write moves withdrawalCodeSetAt, so a replayed token (or one that
-    // raced a change) matches no row.
-    const { count } = await this.prisma.user.updateMany({
-      where: {
-        id: userId,
-        withdrawalCodeSetAt: version === 0 ? null : new Date(version),
-      },
-      data: {
-        withdrawalCodeHash: hash,
-        withdrawalCodeSetAt: new Date(),
-        withdrawalCodeFailedCount: 0,
-        withdrawalCodeLockedUntil: null,
-      },
+    const added = await this.prisma.$transaction(async (tx) => {
+      // Staff's answer takes the same row lock, so no request is left behind
+      // for a code that was just removed.
+      await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE`;
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: { role: true, withdrawalCodeHash: true },
+      });
+      // Staff cannot accept a staff account's request, so it would wait forever.
+      if (user && user.role !== Role.USER) {
+        throw new ForbiddenException('Only customers can ask for this.');
+      }
+      if (!user?.withdrawalCodeHash) throw withdrawalCodeNotSet();
+      const { count } = await tx.withdrawalCodeRequest.createMany({
+        data: [{ userId, contact }],
+        skipDuplicates: true,
+      });
+      return count > 0;
     });
-    if (count !== 1) throw withdrawalCodeResetExpired();
+    if (added) {
+      this.realtimeGateway.notifyAdminsWithdrawalCodeRequestsChanged();
+    }
     return this.getStatus(userId);
   }
 
@@ -362,7 +264,8 @@ export class WithdrawalCodeService {
           ? Math.max(0, WITHDRAWAL_CODE_MAX_TRIES - failed)
           : WITHDRAWAL_CODE_MAX_TRIES,
       maxTries: WITHDRAWAL_CODE_MAX_TRIES,
-      canResetBySms: Boolean(state.phone),
+      supportAskedAt:
+        state.withdrawalCodeRequest?.createdAt.toISOString() ?? null,
     };
   }
 
@@ -403,13 +306,16 @@ export class WithdrawalCodeService {
     const outcome = await this.check(userId, code, onRight);
     switch (outcome.kind) {
       case 'right':
+        if (outcome.requestClosed) {
+          this.realtimeGateway.notifyAdminsWithdrawalCodeRequestsChanged();
+        }
         return;
       case 'not_set':
         throw withdrawalCodeNotSet();
       case 'unavailable':
         // Ids only — never the code or the hash.
         this.logger.error(
-          `Withdrawal code of user ${userId} cannot be checked: it was saved with a different WITHDRAWAL_CODE_PEPPER, or none is set now. Restore the earlier value; the user can also set a new code with "Forgot code".`,
+          `Withdrawal code of user ${userId} cannot be checked: it was saved with a different WITHDRAWAL_CODE_PEPPER, or none is set now. Restore the earlier value; or the user asks for a new code with "Forgot code?" and staff accept it.`,
         );
         throw withdrawalCodeUnavailable();
       case 'wrong':
@@ -468,14 +374,18 @@ export class WithdrawalCodeService {
               withdrawalCodeFailedCount: 0,
               withdrawalCodeLockedUntil: null,
               // Saved before the pepper was set: store it peppered now. Same
-              // code, so withdrawalCodeSetAt (the reset-token version) stays.
+              // code, so withdrawalCodeSetAt stays.
               ...(match === 'right_rehash'
                 ? { withdrawalCodeHash: await this.hasher.hash(code) }
                 : {}),
             },
           });
         }
-        return { kind: 'right' };
+        // They know their code after all, so there is nothing left to review.
+        const { count } = await tx.withdrawalCodeRequest.deleteMany({
+          where: { userId },
+        });
+        return { kind: 'right', requestClosed: count > 0 };
       }
 
       const failed = failedBefore + 1;
@@ -503,64 +413,5 @@ export class WithdrawalCodeService {
       });
       return { kind: 'wrong', triesLeft: WITHDRAWAL_CODE_MAX_TRIES - failed };
     });
-  }
-
-  private async readResetState(
-    userId: string,
-  ): Promise<{ phone: string; setAt: Date | null }> {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { phone: true, withdrawalCodeSetAt: true },
-    });
-    if (!user) throw new NotFoundException('User not found');
-    if (!user.phone) throw withdrawalCodeResetNoPhone();
-    return { phone: user.phone, setAt: user.withdrawalCodeSetAt };
-  }
-
-  /**
-   * Spends the SMS code. OtpService answers 401 for a wrong/expired/used
-   * code; here that becomes a coded 400 — a 401 would sign the user out.
-   */
-  private async verifyResetSms(phone: string, otpCode: string): Promise<void> {
-    if (!isSixDigitCode(otpCode)) throw withdrawalCodeResetSmsInvalid();
-    try {
-      await this.otpService.verifyOtp(
-        phone,
-        otpCode,
-        OtpPurpose.WITHDRAWAL_CODE_RESET,
-      );
-    } catch (error) {
-      if (error instanceof UnauthorizedException) {
-        throw error.message === OTP_TOO_MANY_ATTEMPTS_MESSAGE
-          ? withdrawalCodeResetSmsTooMany()
-          : withdrawalCodeResetSmsInvalid();
-      }
-      throw error;
-    }
-  }
-
-  /** The token's code version, or RESET_EXPIRED for anything not ours. */
-  private async readResetToken(token: string, userId: string): Promise<number> {
-    let payload: ResetStepPayload;
-    try {
-      payload = await this.jwtService.verifyAsync<ResetStepPayload>(token, {
-        secret: this.resetStepSecret(),
-      });
-    } catch {
-      throw withdrawalCodeResetExpired();
-    }
-    if (
-      payload.pur !== RESET_STEP_PURPOSE ||
-      payload.sub !== userId ||
-      typeof payload.v !== 'number'
-    ) {
-      throw withdrawalCodeResetExpired();
-    }
-    return payload.v;
-  }
-
-  /** Its own secret, so no other token of this platform ever passes here. */
-  private resetStepSecret(): string {
-    return `${this.configService.get<string>('JWT_SECRET')}:${RESET_STEP_PURPOSE}-step`;
   }
 }

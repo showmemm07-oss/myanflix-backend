@@ -378,12 +378,11 @@ one line to `backend/.env` and recreate the backend container:
 OTP_DEV_CODE=123456
 ```
 
-(any 6 digits). Every code request — sign-in, password reset, withdrawal-code
-reset — then uses that code, and **no SMS is sent or queued** for the gateway
-phone. Everything else stays as it is: the code expires after 5 minutes,
-works once, allows 5 wrong tries, and the 60-second resend wait and the
-8-codes-per-hour limit still apply (so a 409 "please wait" still means
-"wait"). The apps show their normal "code sent" step. The backend log shows
+(any 6 digits). Every code request — sign-in, password reset — then uses that
+code, and **no SMS is sent or queued** for the gateway phone. Everything else
+stays as it is: the code expires after 5 minutes, works once, allows 5 wrong
+tries, and the 60-second resend wait and the 8-codes-per-hour limit still
+apply (so a 409 "please wait" still means "wait"). The apps show their normal "code sent" step. The backend log shows
 `OTP_DEV_CODE is ON — ...` at startup (never the code itself).
 
 **It cannot reach the real server by accident:** whatever `NODE_ENV` says,

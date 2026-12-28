@@ -48,6 +48,7 @@ import {
  * - withdrawal.created/updated/verification  -> WITHDRAWALS.VIEW
  * - bank-transaction.created/updated         -> BANK_TRANSACTIONS.VIEW
  * - payment-account.updated (an id only)     -> PAYMENT_ACCOUNTS.VIEW or FINANCE.VIEW
+ * - withdrawal-code-requests.changed (empty) -> USERS.WITHDRAWAL_CODE_RESET
  */
 const REALTIME_PERMISSIONS = [
   'DEPOSITS.VIEW',
@@ -55,6 +56,7 @@ const REALTIME_PERMISSIONS = [
   'BANK_TRANSACTIONS.VIEW',
   'PAYMENT_ACCOUNTS.VIEW',
   'FINANCE.VIEW',
+  'USERS.WITHDRAWAL_CODE_RESET',
 ] as const satisfies readonly Permission[];
 
 type RealtimePermission = (typeof REALTIME_PERMISSIONS)[number];
@@ -223,6 +225,8 @@ export interface WithdrawalCreatedPayload {
   /** Only set for bank-transfer account types — part of the user's own request snapshot. */
   bankName?: string | null;
   status: string;
+  /** Set when the customer's withdrawal code is new after a staff reset. */
+  newCodeAfterResetAt: Date | null;
   createdAt: Date;
 }
 
@@ -685,6 +689,16 @@ export class RealtimeGateway
     this.server
       .to(permissionRoom('WITHDRAWALS.VIEW'))
       .emit('withdrawal.created', payload);
+  }
+
+  /**
+   * The list of customers who ask for a new withdrawal code changed.
+   * Payload-free: the admin refetches the list or its count.
+   */
+  notifyAdminsWithdrawalCodeRequestsChanged(): void {
+    this.server
+      .to(permissionRoom('USERS.WITHDRAWAL_CODE_RESET'))
+      .emit('withdrawal-code-requests.changed', {});
   }
 
   /** Mirrors notifyUserDepositUpdated's dual-room broadcast — see its doc comment. */

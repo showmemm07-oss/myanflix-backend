@@ -20,12 +20,10 @@ import {
 import { OTP_DEV_CODE_WARNING, resolveOtpDevCode } from './otp-dev-code';
 
 const CODE_LENGTH = 6;
-/** How long a code works — exported so a caller can tell the client. */
-export const OTP_CODE_TTL_MS = 5 * 60 * 1000;
-/** The per phone-and-purpose resend wait — exported for the same reason. */
-export const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
-const CODE_TTL_MS = OTP_CODE_TTL_MS;
-const RESEND_COOLDOWN_MS = OTP_RESEND_COOLDOWN_MS;
+/** How long a code works. */
+const CODE_TTL_MS = 5 * 60 * 1000;
+/** The per phone-and-purpose resend wait. */
+const RESEND_COOLDOWN_MS = 60 * 1000;
 const MAX_REQUESTS_PER_HOUR = 8;
 /**
  * Password-reset codes need no password, so anyone who knows a number can ask
@@ -42,13 +40,9 @@ const MAX_VERIFY_ATTEMPTS = 5;
  */
 export const OTP_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
 
-/**
- * verifyOtp's two refusals (both 401). Exported so a signed-in flow that
- * must not answer 401 (clients treat 401 as "session expired") can tell
- * them apart without matching free text.
- */
-export const OTP_INVALID_MESSAGE = 'Invalid or expired code';
-export const OTP_TOO_MANY_ATTEMPTS_MESSAGE =
+/** verifyOtp's two refusals (both 401). */
+const OTP_INVALID_MESSAGE = 'Invalid or expired code';
+const OTP_TOO_MANY_ATTEMPTS_MESSAGE =
   'Too many incorrect attempts — request a new code';
 
 function generateCode(): string {
