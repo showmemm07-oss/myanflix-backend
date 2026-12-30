@@ -230,6 +230,49 @@ describe('PayoutPreparationService', () => {
     );
   });
 
+  it('pays a withdrawal only from an account in the same bank app', async () => {
+    const queue = (
+      request: string,
+      company: string,
+      number = '09123456789',
+    ) => {
+      prisma.withdrawal.findUnique.mockResolvedValue({
+        userId: 'customer',
+        status: 'PENDING',
+        holdTransactionId: 'hold',
+        accountType: request,
+        accountNumber: number,
+      });
+      prisma.paymentAccount.findUnique.mockResolvedValue({
+        isActive: true,
+        type: company,
+      });
+      return service.queue('w', 'a', 'Note', 'admin');
+    };
+    await expect(queue('Wave Pay', 'KBZPay')).rejects.toThrow(
+      'active company WavePay',
+    );
+    await expect(queue('KBZ Pay', 'Wave Pay')).rejects.toThrow(
+      'active company KBZPay',
+    );
+    await expect(queue('Bank Account', 'Wave Pay')).rejects.toThrow(
+      'KBZPay or WavePay recipient phone number',
+    );
+    await expect(queue('Wave Pay', 'Wave Pay', '12345')).rejects.toThrow(
+      'WavePay recipient phone number',
+    );
+    expect(preparation.createMany).not.toHaveBeenCalled();
+
+    preparation.createMany.mockResolvedValue({ count: 1 });
+    preparation.findUnique.mockResolvedValue({ state: PAYOUT.queued });
+    for (const type of ['Wave Pay', 'WavePay', 'wave money']) {
+      await expect(queue(type, 'Wave Pay')).resolves.toMatchObject({
+        preparation: { state: 'QUEUED' },
+      });
+    }
+    expect(preparation.createMany).toHaveBeenCalledTimes(3);
+  });
+
   it('does not assign an already claimed job twice and records a failed check', async () => {
     preparation.findFirst
       .mockResolvedValueOnce(null)

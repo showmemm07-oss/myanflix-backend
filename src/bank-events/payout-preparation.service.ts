@@ -22,7 +22,12 @@ import { AuditService } from '../audit/audit.service';
 import { Prisma } from '../generated/prisma/client';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 
-const KBZPAY = /^(?:kbz\s*pay|k\s*pay)$/iu;
+// The bank apps Bank Monitor can pay a withdrawal with. The money stays inside
+// one app, so the customer and the company account must use the same one.
+const PAYOUT_WALLETS = [
+  { name: 'KBZPay', accountType: /^(?:kbz\s*pay|k\s*pay)$/iu },
+  { name: 'WavePay', accountType: /^wave(?:\s*(?:pay|money))?$/iu },
+];
 const CHECK_LEASE = 3 * 60_000;
 
 type PayoutReceipt = {
@@ -36,6 +41,10 @@ type ReceiptCommit = {
   notify: (() => void) | null;
   match?: Parameters<WithdrawalsService['notifyPayoutMatch']>[0];
 };
+
+function payoutWallet(accountType: string) {
+  return PAYOUT_WALLETS.find((wallet) => wallet.accountType.test(accountType));
+}
 
 function myanmarPhone(value: string) {
   const stripped = value
@@ -103,17 +112,15 @@ export class PayoutPreparationService {
           'Only pending withdrawals with funds on hold can be prepared.',
         );
       }
-      if (
-        !KBZPAY.test(withdrawal.accountType) ||
-        !myanmarPhone(withdrawal.accountNumber)
-      ) {
+      const wallet = payoutWallet(withdrawal.accountType);
+      if (!wallet || !myanmarPhone(withdrawal.accountNumber)) {
         throw new BadRequestException(
-          'This withdrawal needs a KBZPay recipient phone number.',
+          `This withdrawal needs a ${wallet?.name ?? 'KBZPay or WavePay'} recipient phone number.`,
         );
       }
-      if (!account?.isActive || !KBZPAY.test(account.type)) {
+      if (!account?.isActive || payoutWallet(account.type) !== wallet) {
         throw new BadRequestException(
-          'Choose an active company KBZPay account.',
+          `Choose an active company ${wallet.name} account.`,
         );
       }
       const fields = {
@@ -699,7 +706,7 @@ export class PayoutPreparationService {
       await this.prisma.withdrawalPayoutPreparation.updateMany({
         where: { attemptId, state: PAYOUT.dispatched, reason: null },
         data: {
-          reason: 'Bank Monitor could not verify the KBZPay transfer result.',
+          reason: 'Bank Monitor could not verify the transfer result.',
           updatedAt: preparation.updatedAt,
         },
       });
