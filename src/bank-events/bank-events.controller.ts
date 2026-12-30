@@ -31,7 +31,7 @@ import { MachineTokenGuard } from './machine-token.guard';
  * /payment-accounts or /users is reachable with this token: those stay JWT
  * routes where a machine bearer fails passport as a bad JWT.
  *
- * Per-route throttles sit on top of the site-wide 300/min/IP backstop: two
+ * Per-route throttles, per IP, take the place of the site-wide backstop: two
  * phones times a burst of retries is well under 120 batches a minute; a
  * runaway loop is not.
  */

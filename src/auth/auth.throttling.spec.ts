@@ -1,9 +1,12 @@
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
+  CanActivate,
   Controller,
+  ExecutionContext,
   Get,
   INestApplication,
+  Injectable,
   ValidationPipe,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -16,6 +19,7 @@ import { AllExceptionsFilter } from '../common/filters/all-exceptions.filter';
 import { AppThrottlerGuard } from '../common/throttling/app-throttler.guard';
 import { buildThrottlerOptions } from '../common/throttling/throttling.config';
 import { AuthController } from './auth.controller';
+import { GoogleAuthController } from './google/google-auth.controller';
 import { AuthService } from './auth.service';
 
 /**
@@ -39,6 +43,23 @@ class PageStubController {
   @Get('health')
   health() {
     return { ok: true };
+  }
+}
+
+/**
+ * Stands in for JwtAuthGuard, which AppModule also registers before the
+ * limiter: a request with `x-account` is that signed-in customer's.
+ */
+@Injectable()
+class SignedInStubGuard implements CanActivate {
+  canActivate(context: ExecutionContext) {
+    const req = context.switchToHttp().getRequest<{
+      headers: Record<string, string | undefined>;
+      user?: { id: string };
+    }>();
+    const id = req.headers['x-account'];
+    if (id) req.user = { id };
+    return true;
   }
 }
 
@@ -80,6 +101,7 @@ describe('Auth rate limiting', () => {
         JwtService,
         { provide: AuthService, useValue: service },
         { provide: ConfigService, useValue: { get: (k: string) => env[k] } },
+        { provide: APP_GUARD, useClass: SignedInStubGuard },
         { provide: APP_GUARD, useClass: AppThrottlerGuard },
         { provide: APP_FILTER, useClass: AllExceptionsFilter },
       ],
@@ -393,25 +415,56 @@ describe('Auth rate limiting', () => {
     });
   });
 
-  describe('POST /auth/refresh (30 per IP / min)', () => {
+  /** The per-IP limit a route declares; the key is spelled as the library's constants spell it. */
+  const perIp = (handler: keyof AuthController): unknown =>
+    Reflect.getMetadata('THROTTLER:LIMITip', AuthController.prototype[handler]);
+
+  describe('POST /auth/refresh (1,200 per IP / min)', () => {
+    beforeEach(() => boot());
+
+    // Every open app renews by itself. At 30 a minute the 31st customer
+    // behind one address was refused (full test 2026-12-30).
+    it('renews the sign-in of many customers behind one address', async () => {
+      for (let i = 0; i < 100; i += 1) {
+        await request(app.getHttpServer())
+          .post('/auth/refresh')
+          .send({ refreshToken: `customer-${i}` })
+          .expect(200);
+      }
+      expect(perIp('refresh')).toBe(1200);
+    });
+
+    it('leaves the other sign-in exchanges at 30', () => {
+      expect(perIp('logout')).toBe(30);
+      expect(perIp('cancelSwitch')).toBe(30);
+      expect(
+        Reflect.getMetadata(
+          'THROTTLER:LIMITip',
+          GoogleAuthController.prototype.loginWithGoogle,
+        ),
+      ).toBe(30);
+    });
+  });
+
+  describe('POST /auth/logout (30 per IP / min)', () => {
     beforeEach(() => boot());
 
     it('keys on the first X-Forwarded-For hop, not the socket peer', async () => {
       for (let i = 0; i < 30; i += 1) {
         await request(app.getHttpServer())
-          .post('/auth/refresh')
+          .post('/auth/logout')
           .set('x-forwarded-for', '198.51.100.7, 10.0.0.1')
           .send({ refreshToken: 'tok' })
           .expect(200);
       }
       await request(app.getHttpServer())
-        .post('/auth/refresh')
+        .post('/auth/logout')
         .set('x-forwarded-for', '198.51.100.7, 10.0.0.1')
         .send({ refreshToken: 'tok' })
         .expect(429);
       // Same proxy (10.0.0.1), different original client → fresh bucket.
       await request(app.getHttpServer())
-        .post('/auth/refresh')
+        .post('/auth/logout')
         .set('x-forwarded-for', '198.51.100.8, 10.0.0.1')
         .send({ refreshToken: 'tok' })
         .expect(200);
@@ -424,12 +477,12 @@ describe('Auth rate limiting', () => {
       // 30 distinct spoofed addresses from the same real peer → one bucket → the 31st trips.
       for (let i = 1; i <= 30; i += 1) {
         await request(app.getHttpServer())
-          .post('/auth/refresh')
+          .post('/auth/logout')
           .set('x-forwarded-for', `203.0.113.${i}`)
           .send({ refreshToken: 'x' });
       }
       const res = await request(app.getHttpServer())
-        .post('/auth/refresh')
+        .post('/auth/logout')
         .set('x-forwarded-for', '203.0.113.99')
         .send({ refreshToken: 'x' });
       expect(res.status).toBe(429);
@@ -439,19 +492,19 @@ describe('Auth rate limiting', () => {
       await boot({}, '127.0.0.1');
       for (let i = 1; i <= 30; i += 1) {
         await request(app.getHttpServer())
-          .post('/auth/refresh')
+          .post('/auth/logout')
           .set('x-forwarded-for', `203.0.113.${i}`)
           .send({ refreshToken: 'x' });
       }
       const res = await request(app.getHttpServer())
-        .post('/auth/refresh')
+        .post('/auth/logout')
         .set('x-forwarded-for', '203.0.113.99')
         .send({ refreshToken: 'x' });
       expect(res.status).not.toBe(429);
     });
   });
 
-  describe('site-wide default (300 per IP per route / min)', () => {
+  describe('site-wide default (per route / min: 300 per account, 3,000 per IP without one)', () => {
     beforeEach(() => boot());
 
     it('does not trip on a normal page load of 20 mixed requests', async () => {
@@ -470,12 +523,31 @@ describe('Auth rate limiting', () => {
       await request(app.getHttpServer()).get('/page/movies').expect(200);
     });
 
-    it('blocks the 301st hit on one route from one IP', async () => {
+    const page = (path: string, account: string, ip?: string) => {
+      const req = request(app.getHttpServer())
+        .get(`/page/${path}`)
+        .set('x-account', account);
+      return ip ? req.set('x-forwarded-for', ip) : req;
+    };
+
+    it('blocks the 301st hit of one account on one route, and nobody else at that address', async () => {
       for (let i = 0; i < 300; i += 1) {
+        await page('movies', 'customer-1').expect(200);
+      }
+      await page('movies', 'customer-1').expect(429);
+      await page('books', 'customer-1').expect(200);
+      // A new address is no fresh allowance.
+      await page('movies', 'customer-1', '203.0.113.9').expect(429);
+
+      // Everybody else on the same Wi-Fi or carrier address goes on.
+      await page('movies', 'customer-2').expect(200);
+      await request(app.getHttpServer()).get('/page/movies').expect(200);
+    });
+
+    it('does not block visitors without an account at 300 per address', async () => {
+      for (let i = 0; i < 301; i += 1) {
         await request(app.getHttpServer()).get('/page/movies').expect(200);
       }
-      await request(app.getHttpServer()).get('/page/movies').expect(429);
-      await request(app.getHttpServer()).get('/page/books').expect(200);
     });
   });
 

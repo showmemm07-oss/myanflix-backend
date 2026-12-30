@@ -230,9 +230,10 @@ front of port 3001:
    the one believed, and appending would let a client choose it.
 3. Set `CORS_ORIGINS` (above) to the public admin and website origins.
 
-Left empty behind a proxy, every user shares one rate-limit bucket per
-route (50 OTP requests lock everyone out of sign-in for an hour) and every
-row records the proxy. A production boot with a public
+Left empty behind a proxy, everybody arrives from one address: 50 OTP
+requests lock everyone out of sign-in for an hour, visitors without an
+account share one allowance per route (signed-in customers are counted by
+account), and every row records the proxy. A production boot with a public
 `STREAM_PUBLIC_BASE_URL` and an empty `TRUSTED_PROXIES` therefore logs a
 `WARNING:` line from `EnvValidation` — harmless only if the API really is
 reached directly.

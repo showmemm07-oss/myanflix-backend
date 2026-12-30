@@ -76,14 +76,13 @@ export class VideosController {
 
   /**
    * Playback bootstrap. Was @SkipThrottle (SEC-022): many viewers share one
-   * carrier-NAT address, so the site-wide per-IP bucket would let one
-   * household's play lock out the next. Still never keyed by IP — instead
-   * the `default` bucket is re-keyed per account on this route alone
-   * (accountTracker: `account:<id>` from the req.user JwtAuthGuard has
-   * already set, and nothing from the body — express parses a body on a
-   * GET too, so a tracker that read `username`/`phone` first would hand a
-   * hammering client a fresh bucket per made-up value), which is what stops
-   * one client from hammering the subscription check.
+   * carrier-NAT address, so a per-IP bucket would let one household's play
+   * lock out the next. Never keyed by IP: this route names the per-account
+   * key itself (accountTracker: `account:<id>` from the req.user
+   * JwtAuthGuard has already set, and nothing from the body — express parses
+   * a body on a GET too, so a tracker that read `username`/`phone` first
+   * would hand a hammering client a fresh bucket per made-up value), which
+   * is what stops one client from hammering the subscription check.
    */
   @Throttle({
     [THROTTLER_DEFAULT]: {

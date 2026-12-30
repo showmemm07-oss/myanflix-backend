@@ -16,21 +16,23 @@ import { normalizePhone } from '../utils/phone.util';
  * Rate limiting is one in-memory @nestjs/throttler installation with three
  * named throttlers, applied everywhere by AppThrottlerGuard (an APP_GUARD):
  *
- *  - `default` — the site-wide backstop: 300 hits per minute per client IP
- *    on any one route. Applies to every HTTP route unless the route opts
- *    out with @SkipThrottle() (health, peak-users, the streaming/status
- *    polls). Keyed per route rather than per whole-API so that many users
- *    behind one carrier NAT (the norm on Myanmar mobile networks) sharing an
- *    address cannot lock each other out of the catalogue.
+ *  - `default` — the site-wide backstop on any one route: 300 hits per
+ *    minute for one signed-in account, 3,000 per minute for one client IP
+ *    while nobody is signed in. Applies to every HTTP route unless the route
+ *    opts out with @SkipThrottle() (health, peak-users, the streaming/status
+ *    polls). Signed-in customers are never counted by address: many share
+ *    one (home Wi-Fi, the carrier NAT that is the norm on Myanmar mobile
+ *    networks), and until 2026-12-30 200 of them behind one address had 76%
+ *    of their requests refused.
  *  - `ip` and `target` — OPT-IN: they do nothing on a route unless the route
  *    carries @ThrottleAuth(), which sets a tighter per-IP bucket and/or a
  *    per-credential bucket (phone or username from the body, IP when absent)
  *    so one attacker cannot spray one account from many addresses, nor many
  *    accounts from one address.
- *  - a signed-in route may instead re-key its `default` bucket per account
- *    with `@Throttle({ default: { getTracker: accountTracker } })` — the
- *    stream lookup (videos.controller.ts) does, so carrier-NAT neighbours
- *    never share its bucket and one account cannot escape it.
+ *  - a route may set its own `default` limit with @Throttle(); it keeps the
+ *    key above unless it names another `getTracker`. The stream lookup
+ *    (videos.controller.ts) and the ads name accountTracker themselves, so
+ *    they stay per account whatever the site-wide key becomes.
  *
  * Every ttl is in milliseconds (the v5+ convention). A bucket that overflows
  * blocks for its own ttl (blockDuration defaults to ttl).
@@ -134,8 +136,9 @@ function credentialText(value: unknown): string | null {
  * wrong key: express.json()/urlencoded() parse a body on ANY method, so a
  * client could open a fresh bucket per request just by adding a made-up
  * `username` or `phone` to its GET. `req.user` is there for the same reason
- * as above (JwtAuthGuard has already run); a @Public route has none and
- * falls back to the IP, which is what the site-wide bucket keys on anyway.
+ * as above (JwtAuthGuard has already run); a @Public route and a visitor
+ * without an account have none and fall back to the IP. The key of the
+ * site-wide `default` bucket.
  */
 export const accountTracker: ThrottlerGetTrackerFunction = (req) => {
   const account = req.user as { id?: unknown } | undefined;
@@ -156,13 +159,16 @@ export const callerTargetTracker: ThrottlerGetTrackerFunction = async (
 ) => `${await credentialTargetTracker(req, context)}|${clientIpOf(req)}`;
 
 /**
- * The limit on one credential across ALL clients. On a signed-out route it is
- * the loose ceiling against guessing spread over many addresses — loose,
- * because a tight one lets any stranger lock the owner out by sending wrong
- * passwords. A signed-in route's key is the caller's own account, which a
- * stranger cannot reach, so there it stays as tight as the per-client one.
+ * One limit for a signed-in caller, whose bucket is their own account, and a
+ * looser one for everybody else, whose bucket other people share:
+ *  - on one credential across ALL clients the loose one is the ceiling
+ *    against guessing spread over many addresses — loose, because a tight one
+ *    lets any stranger lock the owner out by sending wrong passwords. A
+ *    stranger cannot reach the account of a signed-in route, so there it
+ *    stays as tight as the per-client one;
+ *  - on the site-wide bucket it is the ceiling on one address.
  */
-function perTarget(signedIn: number, signedOut: number) {
+function bySignIn(signedIn: number, signedOut: number) {
   return (context: ExecutionContext): number =>
     context.switchToHttp().getRequest<{ user?: unknown }>().user
       ? signedIn
@@ -199,7 +205,12 @@ export function buildThrottlerOptions(): ThrottlerModuleOptions {
     getTracker: clientIpOf,
     errorMessage: (_context, detail) => throttleErrorMessage(detail),
     throttlers: [
-      { name: THROTTLER_DEFAULT, ttl: seconds(60), limit: 300 },
+      {
+        name: THROTTLER_DEFAULT,
+        ttl: seconds(60),
+        limit: bySignIn(300, 3000),
+        getTracker: accountTracker,
+      },
       {
         name: THROTTLER_IP,
         ttl: minutes(1),
@@ -248,7 +259,12 @@ interface Bucket {
  *    shared-address reason). Also on POST /withdrawals and the
  *    withdrawal-code routes, which check the withdrawal code.
  *  - session: token/identity exchanges with no guessable secret in the body
- *    (google, refresh, register, logout) — 30 per IP per minute.
+ *    (google, logout, cancelling a session switch) — 30 per IP per minute.
+ *    It stays low for google: every code makes this server call Google.
+ *  - renewal: the token refresh every app and website sends by itself —
+ *    1,200 per IP per minute, so many customers behind one address can all
+ *    stay signed in (30 until 2026-12-30). A made-up token is refused by its
+ *    signature.
  */
 export const AUTH_THROTTLE_LIMITS = {
   otpRequest: {
@@ -258,11 +274,14 @@ export const AUTH_THROTTLE_LIMITS = {
   },
   credential: {
     [THROTTLER_CALLER]: { ttl: minutes(1), limit: 10 },
-    [THROTTLER_TARGET]: { ttl: minutes(1), limit: perTarget(10, 50) },
+    [THROTTLER_TARGET]: { ttl: minutes(1), limit: bySignIn(10, 50) },
     [THROTTLER_IP]: { ttl: minutes(1), limit: 120 },
   },
   session: {
     [THROTTLER_IP]: { ttl: minutes(1), limit: 30 },
+  },
+  renewal: {
+    [THROTTLER_IP]: { ttl: minutes(1), limit: 1200 },
   },
 } satisfies Record<string, Partial<Record<string, Bucket>>>;
 

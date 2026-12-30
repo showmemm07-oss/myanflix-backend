@@ -1,5 +1,11 @@
 import type { ExecutionContext } from '@nestjs/common';
-import { accountTracker, credentialTargetTracker } from './throttling.config';
+import type { ThrottlerOptions } from '@nestjs/throttler';
+import {
+  accountTracker,
+  buildThrottlerOptions,
+  credentialTargetTracker,
+  THROTTLER_DEFAULT,
+} from './throttling.config';
 
 const context = {} as ExecutionContext;
 
@@ -59,5 +65,26 @@ describe('accountTracker', () => {
       'ip:203.0.113.7',
     );
     expect(trackAccount({ body: {}, user: { id: '' } })).toBe('ip:203.0.113.7');
+  });
+});
+
+describe('the site-wide `default` bucket', () => {
+  const { throttlers } = buildThrottlerOptions() as {
+    throttlers: ThrottlerOptions[];
+  };
+  const bucket = throttlers.find((t) => t.name === THROTTLER_DEFAULT)!;
+  const limitFor = (user?: { id: string }) =>
+    (bucket.limit as (context: ExecutionContext) => number)({
+      switchToHttp: () => ({ getRequest: () => ({ user }) }),
+    } as unknown as ExecutionContext);
+
+  it('counts a signed-in customer by account: 300 a minute each', () => {
+    expect(bucket.getTracker).toBe(accountTracker);
+    expect(limitFor({ id: 'user-1' })).toBe(300);
+    expect(bucket.ttl).toBe(60_000);
+  });
+
+  it('counts visitors without an account by address: 3,000 a minute', () => {
+    expect(limitFor()).toBe(3000);
   });
 });

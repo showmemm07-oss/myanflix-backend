@@ -116,7 +116,7 @@ export class AuthController {
   }
 
   @Public()
-  @ThrottleAuth('session')
+  @ThrottleAuth('renewal')
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
   refresh(@Body() dto: RefreshTokenDto) {
