@@ -90,6 +90,7 @@ describe('CommentsService', () => {
       create: jest.Mock;
       count: jest.Mock;
       findMany: jest.Mock;
+      groupBy: jest.Mock;
       findUnique: jest.Mock;
       delete: jest.Mock;
     };
@@ -120,6 +121,7 @@ describe('CommentsService', () => {
         create: jest.fn().mockResolvedValue(createdRow()),
         count: jest.fn().mockResolvedValue(0),
         findMany: jest.fn().mockResolvedValue([]),
+        groupBy: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn().mockResolvedValue(null),
         delete: jest.fn().mockResolvedValue({}),
       },
@@ -154,6 +156,22 @@ describe('CommentsService', () => {
 
     service = module.get(CommentsService);
   });
+
+  /**
+   * What the database holds for one thread read: its top-level comments, each
+   * with how many visible replies it has (none unless said).
+   */
+  function threadHas(...tops: [row: { id: string }, replies?: number][]) {
+    prisma.comment.findMany.mockResolvedValueOnce(tops.map(([row]) => row));
+    prisma.comment.groupBy.mockResolvedValueOnce(
+      tops
+        .filter(([, replies]) => replies)
+        .map(([row, replies]) => ({
+          parentId: row.id,
+          _count: { _all: replies },
+        })),
+    );
+  }
 
   it('blocks an identical post during the double-submit window', async () => {
     prisma.comment.findFirst.mockResolvedValue({ id: 'existing' });
@@ -808,9 +826,7 @@ describe('CommentsService', () => {
     });
 
     it('filters hidden replies too, and reads them oldest-first', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...createdRow(), _count: { replies: 3 } },
-      ]);
+      threadHas([createdRow(), 3]);
 
       await service.findForTitle({ movieId: MOVIE_ID });
 
@@ -826,17 +842,15 @@ describe('CommentsService', () => {
     });
 
     it('nests replies under their parent and resolves the avatar key to a URL', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        {
-          ...createdRow({
-            user: {
-              id: 'user-1',
-              displayName: 'Blake',
-              avatar: 'images/user/user-1/1757606400000.png',
-            },
-          }),
-          _count: { replies: 1 },
-        },
+      threadHas([
+        createdRow({
+          user: {
+            id: 'user-1',
+            displayName: 'Blake',
+            avatar: 'images/user/user-1/1757606400000.png',
+          },
+        }),
+        1,
       ]);
       prisma.comment.findMany.mockResolvedValueOnce([
         createdRow({ id: 'comment-2', parentId: 'comment-1', body: 'agreed' }),
@@ -854,9 +868,7 @@ describe('CommentsService', () => {
     });
 
     it('leaves avatarUrl null for a user with no avatar', async () => {
-      prisma.comment.findMany.mockResolvedValue([
-        { ...createdRow(), _count: { replies: 0 } },
-      ]);
+      threadHas([createdRow()]);
 
       const [comment] = await service.findForTitle({ movieId: MOVIE_ID });
 
@@ -873,9 +885,7 @@ describe('CommentsService', () => {
    */
   describe('findForTitle — bounded replies and paging', () => {
     it(`loads at most ${REPLY_PREVIEW_LIMIT} replies per comment, plus the visible-reply count`, async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...createdRow({ id: 'busy' }), _count: { replies: 5000 } },
-      ]);
+      threadHas([createdRow({ id: 'busy' }), 5000]);
       prisma.$queryRaw.mockResolvedValueOnce([{ id: 'r-1' }, { id: 'r-2' }]);
 
       await service.findForTitle({ movieId: MOVIE_ID });
@@ -884,9 +894,6 @@ describe('CommentsService', () => {
       // Performance audit 2026-10-07 (db-13): no nested `replies: { take }` —
       // Prisma applied that take in memory, after loading every reply.
       expect(select).not.toHaveProperty('replies');
-      expect(select._count).toEqual({
-        select: { replies: { where: { status: CommentStatus.VISIBLE } } },
-      });
       // A comment with more replies than the preview has its preview picked
       // by a grouped query with a real per-comment cap...
       expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
@@ -912,14 +919,42 @@ describe('CommentsService', () => {
       );
     });
 
+    it('counts the visible replies of the comments on this page only', async () => {
+      threadHas([createdRow({ id: 'a' }), 3], [createdRow({ id: 'b' })]);
+
+      const thread = await service.findForTitle({ movieId: MOVIE_ID });
+
+      // Full test 2026-12-30: as a `_count` in the thread read, the database
+      // counted the replies of every comment of every title first.
+      expect(
+        prisma.comment.findMany.mock.calls[0][0].select,
+      ).not.toHaveProperty('_count');
+      expect(prisma.comment.groupBy).toHaveBeenCalledTimes(1);
+      expect(prisma.comment.groupBy).toHaveBeenCalledWith({
+        by: ['parentId'],
+        where: {
+          parentId: { in: ['a', 'b'] },
+          status: CommentStatus.VISIBLE,
+        },
+        _count: { _all: true },
+      });
+      expect(thread.map((c) => c.replyCount)).toEqual([3, 0]);
+    });
+
+    it('asks for no counts when the thread is empty', async () => {
+      await service.findForTitle({ movieId: MOVIE_ID });
+
+      expect(prisma.comment.groupBy).not.toHaveBeenCalled();
+    });
+
     it('reads replies only for comments that have some — at most two reads however many comments are busy', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...createdRow({ id: 'none' }), _count: { replies: 0 } },
-        { ...createdRow({ id: 'small-a' }), _count: { replies: 2 } },
-        { ...createdRow({ id: 'busy' }), _count: { replies: 40 } },
-        { ...createdRow({ id: 'small-b' }), _count: { replies: 1 } },
-        { ...createdRow({ id: 'busy-2' }), _count: { replies: 900 } },
-      ]);
+      threadHas(
+        [createdRow({ id: 'none' })],
+        [createdRow({ id: 'small-a' }), 2],
+        [createdRow({ id: 'busy' }), 40],
+        [createdRow({ id: 'small-b' }), 1],
+        [createdRow({ id: 'busy-2' }), 900],
+      );
       const busyRows = [
         ...Array.from({ length: REPLY_PREVIEW_LIMIT }, (_, i) =>
           createdRow({ id: `busy-${i}`, parentId: 'busy' }),
@@ -979,9 +1014,7 @@ describe('CommentsService', () => {
     });
 
     it('skips the grouped query when no comment has more replies than the preview', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...createdRow(), _count: { replies: REPLY_PREVIEW_LIMIT } },
-      ]);
+      threadHas([createdRow(), REPLY_PREVIEW_LIMIT]);
 
       await service.findForTitle({ movieId: MOVIE_ID });
 
@@ -990,9 +1023,7 @@ describe('CommentsService', () => {
     });
 
     it('never carries more than the preview even if a reply lands between the count and the read', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...createdRow(), _count: { replies: REPLY_PREVIEW_LIMIT } },
-      ]);
+      threadHas([createdRow(), REPLY_PREVIEW_LIMIT]);
       prisma.comment.findMany.mockResolvedValueOnce(
         Array.from({ length: REPLY_PREVIEW_LIMIT + 1 }, (_, i) =>
           createdRow({ id: `r-${i}`, parentId: 'comment-1' }),
@@ -1005,9 +1036,7 @@ describe('CommentsService', () => {
     });
 
     it('reads no replies at all for a thread with none', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...createdRow(), _count: { replies: 0 } },
-      ]);
+      threadHas([createdRow()]);
 
       await service.findForTitle({ movieId: MOVIE_ID });
 
@@ -1019,9 +1048,7 @@ describe('CommentsService', () => {
       const preview = Array.from({ length: REPLY_PREVIEW_LIMIT }, (_, i) =>
         createdRow({ id: `reply-${i}`, parentId: 'comment-1' }),
       );
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...createdRow(), _count: { replies: 5000 } },
-      ]);
+      threadHas([createdRow(), 5000]);
       prisma.$queryRaw.mockResolvedValueOnce(
         preview.map((row) => ({ id: row.id })),
       );
@@ -1188,9 +1215,7 @@ describe('CommentsService', () => {
     });
 
     it('for a guest: the pseudonym, no username, no user id, not mine', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...phoneAuthorRow(), _count: { replies: 0 } },
-      ]);
+      threadHas([phoneAuthorRow()]);
 
       const [comment] = await service.findForTitle({ movieId: MOVIE_ID });
 
@@ -1202,9 +1227,7 @@ describe('CommentsService', () => {
     });
 
     it('for another signed-in reader: exactly the guest shape', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...phoneAuthorRow(), _count: { replies: 0 } },
-      ]);
+      threadHas([phoneAuthorRow()]);
 
       const [comment] = await service.findForTitle(
         { movieId: MOVIE_ID },
@@ -1216,9 +1239,7 @@ describe('CommentsService', () => {
     });
 
     it('for a staff reader: the same — this thread has no staff view', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...phoneAuthorRow(), _count: { replies: 0 } },
-      ]);
+      threadHas([phoneAuthorRow()]);
 
       const [comment] = await service.findForTitle(
         { movieId: MOVIE_ID },
@@ -1230,9 +1251,7 @@ describe('CommentsService', () => {
     });
 
     it('for the author: isMine and the author id, still no username', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        { ...phoneAuthorRow(), _count: { replies: 0 } },
-      ]);
+      threadHas([phoneAuthorRow()]);
 
       const [comment] = await service.findForTitle(
         { movieId: MOVIE_ID },
@@ -1245,13 +1264,10 @@ describe('CommentsService', () => {
     });
 
     it('shows the display name when there is one, with no member tag', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        {
-          ...phoneAuthorRow({
-            user: { id: AUTHOR_ID, displayName: 'Blake', avatar: null },
-          }),
-          _count: { replies: 0 },
-        },
+      threadHas([
+        phoneAuthorRow({
+          user: { id: AUTHOR_ID, displayName: 'Blake', avatar: null },
+        }),
       ]);
 
       const [comment] = await service.findForTitle({ movieId: MOVIE_ID });
@@ -1264,13 +1280,10 @@ describe('CommentsService', () => {
     });
 
     it('treats a blank display name as none — the name is never an empty string', async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        {
-          ...phoneAuthorRow({
-            user: { id: AUTHOR_ID, displayName: '   ', avatar: null },
-          }),
-          _count: { replies: 0 },
-        },
+      threadHas([
+        phoneAuthorRow({
+          user: { id: AUTHOR_ID, displayName: '   ', avatar: null },
+        }),
       ]);
 
       const [comment] = await service.findForTitle({ movieId: MOVIE_ID });
@@ -1279,14 +1292,12 @@ describe('CommentsService', () => {
     });
 
     it("flags the viewer's own reply under someone else's comment", async () => {
-      prisma.comment.findMany.mockResolvedValueOnce([
-        {
-          ...createdRow({
-            id: 'theirs',
-            user: { id: OTHER_ID, displayName: null, avatar: null },
-          }),
-          _count: { replies: 1 },
-        },
+      threadHas([
+        createdRow({
+          id: 'theirs',
+          user: { id: OTHER_ID, displayName: null, avatar: null },
+        }),
+        1,
       ]);
       prisma.comment.findMany.mockResolvedValueOnce([
         phoneAuthorRow({ id: 'mine', parentId: 'theirs' }),

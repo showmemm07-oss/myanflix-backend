@@ -201,14 +201,18 @@ describeDb('comment reply preview parity on a real database', () => {
   it('uses at most two reply reads however many comments are busy', async () => {
     const spy = jest.spyOn(prisma, '$queryRaw');
     const findMany = jest.spyOn(prisma.comment, 'findMany');
+    const groupBy = jest.spyOn(prisma.comment, 'groupBy');
     try {
       await service.findForTitle({ movieId: movieIds[0] });
       expect(spy).toHaveBeenCalledTimes(1);
       // The thread read plus one shared reply read.
       expect(findMany).toHaveBeenCalledTimes(2);
+      // One question for all the reply counts of the page.
+      expect(groupBy).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();
       findMany.mockRestore();
+      groupBy.mockRestore();
     }
   });
 });

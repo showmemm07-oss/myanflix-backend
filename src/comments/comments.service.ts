@@ -48,8 +48,8 @@ export const REPLY_PREVIEW_LIMIT = 20;
  * pattern): no in-memory counter, so they survive a restart and hold across
  * every instance. Per USER rather than per IP — posting is authenticated, so
  * the account is the real identity, and an IP limit would punish everyone
- * behind one household NAT for one spammer. The site-wide 300/min/IP backstop
- * still applies on top.
+ * behind one household NAT for one spammer. The site-wide 300/min/account
+ * backstop still applies on top.
  *
  * What is counted is the account's CommentPostEvent rows, one per post, not
  * its surviving comments: a comment delete is a hard delete, so counting
@@ -377,16 +377,14 @@ export class CommentsService {
         body: true,
         createdAt: true,
         user: { select: AUTHOR_SELECT },
-        // The visible-reply total, counted in the same query, so the client
-        // knows whether a "load more replies" page exists — and so
-        // replyPreviews knows which comments need a bounded read.
-        _count: {
-          select: { replies: { where: { status: CommentStatus.VISIBLE } } },
-        },
       },
     });
 
-    const previews = await this.replyPreviews(comments);
+    // The visible-reply totals: they tell the client whether a "load more
+    // replies" page exists, and replyPreviews which comments need a bounded
+    // read.
+    const replyCounts = await this.replyCounts(comments.map((c) => c.id));
+    const previews = await this.replyPreviews(replyCounts);
     return comments.map((comment) =>
       this.toView(
         comment,
@@ -394,9 +392,28 @@ export class CommentsService {
         (previews.get(comment.id) ?? []).map((reply) =>
           this.toView(reply, viewerId, []),
         ),
-        comment._count.replies,
+        replyCounts.get(comment.id) ?? 0,
       ),
     );
+  }
+
+  /**
+   * How many visible replies each of these comments has, keyed by comment
+   * id. A comment without any is not in the map.
+   *
+   * A query of its own, not a `_count` in the thread read: for that one the
+   * database first counted the replies of EVERY comment on every title. In
+   * the load test of 2026-12-30 that was more than half of all its work, and
+   * it grew with every comment written.
+   */
+  private async replyCounts(parentIds: string[]): Promise<Map<string, number>> {
+    if (parentIds.length === 0) return new Map();
+    const rows = await this.prisma.comment.groupBy({
+      by: ['parentId'],
+      where: { parentId: { in: parentIds }, status: CommentStatus.VISIBLE },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((row) => [row.parentId!, row._count._all]));
   }
 
   /**
@@ -405,8 +422,8 @@ export class CommentsService {
    *
    * Not a nested `replies: { take }` select: Prisma applies a nested `take`
    * in memory, so that read still loaded EVERY visible reply of every
-   * comment on the page. Instead, using the visible-reply counts the thread
-   * query already has:
+   * comment on the page. Instead, using the visible-reply counts of
+   * replyCounts:
    *  - comments with no replies cost nothing;
    *  - comments whose replies all fit in the preview are read by parent id,
    *    which returns exactly the rows the response carries;
@@ -418,16 +435,13 @@ export class CommentsService {
    * oldest-first order as before, so the response is unchanged.
    */
   private async replyPreviews(
-    parents: { id: string; _count: { replies: number } }[],
+    replyCounts: Map<string, number>,
   ): Promise<Map<string, CommentRow[]>> {
-    const fits = parents
-      .filter(
-        (p) => p._count.replies > 0 && p._count.replies <= REPLY_PREVIEW_LIMIT,
-      )
-      .map((p) => p.id);
-    const busy = parents
-      .filter((p) => p._count.replies > REPLY_PREVIEW_LIMIT)
-      .map((p) => p.id);
+    const fits: string[] = [];
+    const busy: string[] = [];
+    for (const [id, replies] of replyCounts) {
+      (replies > REPLY_PREVIEW_LIMIT ? busy : fits).push(id);
+    }
 
     const busyIds = busy.length > 0 ? await this.busyPreviewIds(busy) : [];
 
