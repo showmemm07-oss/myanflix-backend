@@ -57,6 +57,7 @@ import { AppThrottlerGuard } from './common/throttling/app-throttler.guard';
 import { buildThrottlerOptions } from './common/throttling/throttling.config';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
 import { NoNullBytePipe } from './common/pipes/no-null-byte.pipe';
+import { ObjectBodyPipe } from './common/pipes/object-body.pipe';
 
 @Module({
   imports: [
@@ -142,8 +143,9 @@ import { NoNullBytePipe } from './common/pipes/no-null-byte.pipe';
     // per-credential bucket keys on `req.user`, which JwtAuthGuard sets. The
     // @Public auth routes do not care (they key on phone/username/IP).
     { provide: APP_GUARD, useClass: AppThrottlerGuard },
-    // Declared before validation so it sees the input exactly as sent.
+    // Declared before validation so they see the input exactly as sent.
     { provide: APP_PIPE, useClass: NoNullBytePipe },
+    { provide: APP_PIPE, useClass: ObjectBodyPipe },
     {
       provide: APP_PIPE,
       useValue: new ValidationPipe({

@@ -11,7 +11,8 @@ import { REFRESH_REUSE_GRACE_MS } from '../src/auth/auth.service';
 
 /**
  * Against the real test database: text with a zero byte is refused instead of
- * failing inside Postgres, and a used refresh token that comes back ends the
+ * failing inside Postgres, a list sent as the whole body is refused instead of
+ * failing in the handler, and a used refresh token that comes back ends the
  * sign-in it belongs to.
  */
 describe('Input and session safety (e2e)', () => {
@@ -95,6 +96,36 @@ describe('Input and session safety (e2e)', () => {
       .post('/api/auth/login')
       .send({ username: 'a\u0000b', password })
       .expect(400);
+  });
+
+  it('answers 400, not a server error, for a list where an object belongs', async () => {
+    const { accessToken } = await signIn();
+    const movie = await prisma.movie.create({
+      data: {
+        title: `List body ${username}`,
+        description: 'stays as it is',
+        genre: 'Drama',
+        language: 'my',
+        releaseYear: 2026,
+        duration: 90,
+      },
+    });
+    try {
+      for (const body of [[], [{ title: 'changed' }]]) {
+        const res = await api()
+          .put(`/api/movies/${movie.id}`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send(body)
+          .expect(400);
+        expect(res.body.message).toBe('The request body must be an object');
+      }
+      await api().post('/api/auth/login').send([]).expect(400);
+      expect(
+        await prisma.movie.findUnique({ where: { id: movie.id } }),
+      ).toEqual(movie);
+    } finally {
+      await prisma.movie.delete({ where: { id: movie.id } });
+    }
   });
 
   it('a used token coming back ends that sign-in for both holders, not other sign-ins', async () => {
